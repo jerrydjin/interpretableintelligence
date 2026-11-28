@@ -829,7 +829,7 @@ async function runOn({ keepControl = false } = {}) {
 function title(id) {
   const f = engine.features[id] || {};
   const text = f.looks;
-  return text ? text[0].toUpperCase() + text.slice(1) : `Switch #${id}`;
+  return text ? text[0].toUpperCase() + text.slice(1) : `Feature #${id}`;
 }
 const fname = title;
 
@@ -841,7 +841,7 @@ function nameCell(id) {
 // The same inside a sentence: “dog face”, or #2290.
 function switchName(id) {
   const t = title(id);
-  return t.startsWith("Switch #") ? `#${id}` : `“${t.toLowerCase()}”`;
+  return t.startsWith("Feature #") ? `#${id}` : `“${t.toLowerCase()}”`;
 }
 
 function reasons() {
@@ -1242,19 +1242,19 @@ function mainView() {
 
 // Where a switch's card goes back to, named the way that screen names itself.
 function backTo() {
-  if (ui.view === "inside") return "All switches";
+  if (ui.view === "inside") return "All features";
   const word = engine.vocab[ui.word];
   return ui.toward ? `Make it see “${word}”` : `Why it calls this “${word}”`;
 }
 
 function backButton() {
-  return el("button", { class: "back", type: "button", "data-testid": "back", onclick: backToInside }, "← All switches");
+  return el("button", { class: "back", type: "button", "data-testid": "back", onclick: backToInside }, "← All features");
 }
 
 // One way to show every experiment's answer: the chance it calls the picture a word, before and
 // after the edit, with the random control beside it. Used by make it see, switch off and a
 // switch's own card, so the three read the same.
-function beforeAfter({ word, before, after, wasLabel, nowLabel, control = null, controlLabel = "A random switch instead", testid = null, extra = [], cap = null }) {
+function beforeAfter({ word, before, after, wasLabel, nowLabel, control = null, controlLabel = "A random feature instead", testid = null, extra = [], cap = null }) {
   return el(
     "div",
     { class: "answer", id: testid === "boost" ? "answer" : null, "data-testid": testid },
@@ -1278,7 +1278,7 @@ function answerCard() {
   const word = engine.vocab[w];
   const before = ui.state.seen.prob[w];
   const control = ui.boostControl;
-  if (!ui.boost) return el("div", { class: "answer", id: "answer", "data-testid": "boost" }, el("p", { class: "cap" }, `Chance it calls this “${word}”`), el("div", { class: "anum" }, el("span", { class: "was" }, pct(before))), el("p", { class: "actl" }, ui.live ? "Turning the switch on…" : "Turning the switch on as soon as the model is ready."));
+  if (!ui.boost) return el("div", { class: "answer", id: "answer", "data-testid": "boost" }, el("p", { class: "cap" }, `Chance it calls this “${word}”`), el("div", { class: "anum" }, el("span", { class: "was" }, pct(before))), el("p", { class: "actl" }, ui.live ? "Turning the feature up…" : "Turning the feature up as soon as the model is ready."));
   const after = ui.boost.prob[w];
   const top = topWord(ui.boost);
   const wins = top === w;
@@ -1292,7 +1292,7 @@ function answerCard() {
     testid: "boost",
     extra: [
       wins ? null : el("p", { class: "atop" }, `It still calls it “${engine.vocab[top]}”.`),
-      !wins && after < 0.01 && ui.push === 2 ? el("p", { class: "atop" }, "Not enough to change its mind here. Try another switch or picture.") : null,
+      !wins && after < 0.01 && ui.push === 2 ? el("p", { class: "atop" }, "Not enough to change its mind here. Try another feature or picture.") : null,
     ],
   });
 }
@@ -1338,7 +1338,7 @@ function fillCurve(box) {
   );
   const series = [
     [c.ctl, "ctl", "random"],
-    [c.on, "on", "this switch"],
+    [c.on, "on", "this feature"],
   ];
   const ends = [];
   for (const [m, cls, label] of series) {
@@ -1377,13 +1377,13 @@ function switchView(word) {
       { class: "sw section", "data-feature": id },
       el("h3", { class: "sw-name" }, title(id)),
       el("div", { class: "examples", id: "examples", "data-feature": id }, examplesView(id)),
-      el("p", { class: "row-actions" }, el("button", { class: "back", type: "button", onclick: () => openFeature(id) }, "More about this switch →")),
+      el("p", { class: "row-actions" }, el("button", { class: "back", type: "button", onclick: () => openFeature(id) }, "More about this feature →")),
     ),
     others.length
       ? el(
           "p",
           { class: "chips pills others" },
-          el("span", { class: "cap" }, "Other switches"),
+          el("span", { class: "cap" }, "Other features"),
           others.map((r) => el("button", { class: "chip", type: "button", "data-feature": r.id, onclick: () => pickSwitch(r.id) }, fname(r.id))),
         )
       : null,
@@ -1535,7 +1535,7 @@ function whyView(word) {
   const allOff = list.length && list.every((r) => ui.off.has(r.id));
   const waiting = !ui.live && ui.off.size && !ui.result;
   return [
-    el("p", { class: "muted" }, list.length ? `These switches push it most towards “${word}”. Turn them off and watch it change its mind.` : `No switch on this picture stands out as the reason.`),
+    el("p", { class: "muted" }, list.length ? `These features push it most towards “${word}”. Turn them off and watch it change its mind.` : `No feature on this picture stands out as the reason.`),
     resultCard(word),
     wordList(ui.result || seen, ui.result ? seen : null, { pick: false }),
     el(
@@ -1576,11 +1576,11 @@ function whyView(word) {
       ? el(
           "p",
           { class: "row-actions" },
-          el("button", { class: "pill-btn", type: "button", "data-testid": "all-off", onclick: () => setAll(allOff) }, allOff ? "Switch them back on" : `Switch all ${list.length} off`),
+          el("button", { class: "pill-btn", type: "button", "data-testid": "all-off", onclick: () => setAll(allOff) }, allOff ? "Turn them back on" : `Turn all ${list.length} off`),
           el("button", { class: "pill-btn", type: "button", onclick: copyLink }, "Copy a link to this"),
         )
       : null,
-    waiting ? el("p", { class: "muted small" }, "Switching them off as soon as the model is ready.") : null,
+    waiting ? el("p", { class: "muted small" }, "Turning them off as soon as the model is ready.") : null,
   ];
 }
 
@@ -1591,7 +1591,7 @@ function resultCard(word) {
   const after = ui.result.prob[w];
   const n = ui.off.size;
   const control = ui.control;
-  const sw = (k) => `${k} switch${k === 1 ? "" : "es"}`;
+  const sw = (k) => `${k} feature${k === 1 ? "" : "s"}`;
   return beforeAfter({
     word,
     before,
@@ -1599,7 +1599,7 @@ function resultCard(word) {
     wasLabel: "as it is",
     nowLabel: `${sw(n)} off`,
     control: control ? control.seen.prob[w] : null,
-    controlLabel: control ? `${control.ids.length} random switch${control.ids.length === 1 ? "" : "es"} off instead` : "",
+    controlLabel: control ? `${control.ids.length} random feature${control.ids.length === 1 ? "" : "s"} off instead` : "",
     testid: "result",
   });
 }
@@ -1626,7 +1626,7 @@ function featureView() {
       `← ${backTo()}`,
     ),
     el("h2", { class: "sw-name" }, title(id)),
-    title(id).startsWith("Switch #") ? null : el("p", { class: "lit-note" }, `#${id}`),
+    title(id).startsWith("Feature #") ? null : el("p", { class: "lit-note" }, `#${id}`),
     el("div", { class: "examples", id: "examples", "data-feature": id, "data-n": N_TOP }, examplesView(id, N_TOP)),
     saysView(id),
     el(
@@ -1659,7 +1659,7 @@ function detailView() {
       nowLabel: `turned up ×${ui.strength.add}`,
       control: ctl ? ctl.prob[w] : null,
       testid: "detail",
-      extra: [noMore ? el("p", { class: "atop" }, "This switch does no more than a random one here.") : null],
+      extra: [noMore ? el("p", { class: "atop" }, "This feature does no more than a random one here.") : null],
     }),
     wordList(after, before, { pick: false, skip: w }),
   ];
@@ -1836,7 +1836,7 @@ async function copyLink() {
   const url = `${location.origin}${location.pathname}${location.search}#${linkParams({ withPicture: true })}`;
   try {
     await navigator.clipboard.writeText(url);
-    flash("Link copied. It opens this picture with the same switches.");
+    flash("Link copied. It opens this picture with the same features.");
   } catch {
     window.prompt("Copy this link:", url);
   }

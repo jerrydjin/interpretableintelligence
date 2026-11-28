@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#faf9f5">
   <title>Playground · ii</title>
-  <meta name="description" content="Inside a vision model are thousands of switches, each for one idea. See which light up on your picture, point at any part of it, and turn one up to see what it does. Runs in your browser.">
+  <meta name="description" content="Inside a vision model are thousands of features, each a pattern it has learned to spot. See which light up on your picture, point at any part of it, and turn one up to see what it does. Runs in your browser.">
   <link rel="preload" href="../static/fonts/geist-400.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="../static/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="../static/site.css">
@@ -25,7 +25,7 @@
   <main>
     <section class="intro">
       <h1>Playground</h1>
-      <p class="lede">See which of a vision model&rsquo;s switches light up on your picture, and what turning one up does.</p>
+      <p class="lede">See which of a vision model&rsquo;s features light up on your picture, and what turning one up does. A feature is one pattern the model has learned to spot, like fur or a wheel.</p>
     </section>
 
     <section class="loader" id="loader" aria-live="polite">
@@ -59,7 +59,7 @@
     </section>
 
     <section class="how" id="how">
-      <details class="fine about"><summary>How this works</summary><p><a href="https://huggingface.co/openai/clip-vit-base-patch16">CLIP</a> runs on your device; your pictures never leave it. Switches are the <span id="n-features">6,144</span> features of a sparse autoencoder at block 8 of 12. Each result is compared with a random switch. Exploration, not a verified finding.</p></details>
+      <details class="fine about"><summary>How this works</summary><p><a href="https://huggingface.co/openai/clip-vit-base-patch16">CLIP</a> runs on your device; your pictures never leave it. The <span id="n-features">6,144</span> features come from a sparse autoencoder at block 8 of 12. Each result is compared with a random feature. Exploration, not a verified finding.</p></details>
     </section>
   </main>
 
