@@ -747,3 +747,36 @@ def test_pair_tubelet_feeds_the_previous_frame():
 
     z, _ = encode_with_trace(model, frames, [], {})
     assert np.allclose(z.numpy(), pair.numpy(), atol=1e-5)
+
+
+# ----------------------------------------------------------------------------- action-buttons
+
+
+def test_action_buttons_menu_and_verdicts():
+    from interpretableintelligence.worldmodel import action_buttons as ab
+
+    table = ab.buttons()
+    assert list(table)[0] == "stay" and not table["stay"].any()
+    assert len(table) == 9
+    assert np.isclose(np.linalg.norm(table["left"]), ab.MAXNORM) and table["close"][6] > 0 > table["open"][6]
+    big = {"value": 0.9, "lo": 0.8, "hi": 1.0}
+    small = {"value": 0.1, "lo": 0.05, "hi": 0.2}
+    assert ab.verdict(big, big) == "buttons_show"
+    assert ab.verdict(big, small) == "too_small"
+    assert ab.verdict(small, big) == "all_alike"
+    assert ab.verdict({"value": 1, "lo": float("nan"), "hi": 1}, big) == "insufficient_data"
+
+
+def test_cli_action_buttons_tiny(tmp_path):
+    clips = _clips_with_states(tmp_path, n=6)
+    out = tmp_path / "ab"
+    args = ["action-buttons", "--clips", str(clips), "--out", str(out), "--tiny", "--latents", "32", "--k", "4",
+            "--steps", "50", "--stride", "1", "--bootstrap", "20"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    data = json.loads((out / "action_buttons.json").read_text())
+    assert data["schema"] == "action-buttons/v1"
+    assert set(data["buttons"]) == {"forward", "back", "left", "right", "up", "down", "close", "open"}
+    assert data["verdict"] in {"buttons_show", "too_small", "all_alike", "insufficient_data"}
+    assert 0 <= data["different"]["value"] <= 1
+    assert (out / "sae" / "weights.safetensors").is_file()

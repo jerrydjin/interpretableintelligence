@@ -693,3 +693,52 @@ def nt_pair_job(clips: int = 100, smoke: bool = True) -> dict:
 @app.local_entrypoint()
 def nt_pair(clips: int = 100, full: bool = False) -> None:
     _nt_report(nt_pair_job.remote(clips if full else 20, not full))
+
+
+# ----------------------------------------------------------------------------- playground actions tab: ii action-buttons
+
+
+def _buttons(dest: str, *extra: str) -> dict:
+    if not Path(dest, "action_buttons.json").exists():
+        _sh(["ii", "action-buttons", "--clips", CLIPS, "--out", dest, *extra])
+        volume.commit()
+    out = json.loads(Path(dest, "action_buttons.json").read_text())
+    out.pop("transitions", None)
+    return out
+
+
+@app.function(volumes={VOL: volume}, timeout=900, cpu=2, memory=8192)
+def ab_tiny_job() -> dict:
+    """CPU: the random stand-in on real clips, to catch bugs before paying for a GPU."""
+    return {"ab-tiny": _buttons(f"{RESULTS}/ab-tiny", "--tiny", "--max-clips", "6", "--latents", "64", "--k", "4", "--steps", "50",
+                                "--bootstrap", "50")}
+
+
+@app.function(volumes={VOL: volume}, gpu=GPU, timeout=int(HOURS * 3600), memory=49152)
+def ab_job(smoke: bool = True, clips: int = 20) -> dict:
+    name = "ab-smoke" if smoke else f"ab-{clips}"
+    real = ["--code-dir", CODE, "--checkpoint", CKPT]
+    extra = ["--max-clips", "6", "--steps", "300", "--bootstrap", "200"] if smoke else ["--max-clips", str(clips)]
+    return {name: _buttons(f"{RESULTS}/{name}", *real, *extra)}
+
+
+def _ab_report(results: dict) -> None:
+    for name, p in results.items():
+        _save_local(name, p, None)
+        d, v, m = p["different"], p["visible"], p["on_motion"]
+        print(name, p["verdict"], "layer", p["layer"], p["n_test_transitions"], "held-out transitions in", p["n_test_episodes"],
+              "episodes, FVU", round(p["sae"]["final_fvu"], 4))
+        print(f"  different {d['value']:.3f} [{d['lo']:.3f}, {d['hi']:.3f}]  visible {v['value']:.3f} [{v['lo']:.3f}, {v['hi']:.3f}]"
+              f"  on_motion {m['value']:.3f} [{m['lo']:.3f}, {m['hi']:.3f}]")
+        for b, x in p["buttons"].items():
+            print(f"  {b:8s} ratio {x['ratio_median']:.3f} read right {x['read_right']:.2f} top {x['top_features']}")
+
+
+@app.local_entrypoint()
+def ab_tiny() -> None:
+    _ab_report(ab_tiny_job.remote())
+
+
+@app.local_entrypoint()
+def ab(full: bool = False, clips: int = 20) -> None:
+    _ab_report(ab_job.remote(not full, clips))
