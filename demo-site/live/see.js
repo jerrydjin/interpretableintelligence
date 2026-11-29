@@ -6,6 +6,7 @@
 // only: nothing here can change a feature's badge.
 
 import { Engine } from "./engine.js";
+import { dropCard } from "../static/drop.js";
 
 const PARAMS = new URLSearchParams(location.search);
 const PACK = PARAMS.get("pack") || "packs/clip-b16-words/";
@@ -74,6 +75,7 @@ const ui = {
   pinned: false, // the spot stays after the pointer leaves (a tap)
   more: false, // the longer list of switches
   firsts: null, // gallery/firsts.json: a few crops of other photos per switch
+  drop: {}, // per answer card: which feature is dropped on the picture ("now", "ctl" or null)
 };
 let curveToken = 0;
 window.__ii = { ui };
@@ -1066,13 +1068,16 @@ function drawHeat() {
     // One switch: where it lights up on this picture by itself, against its usual top.
     paintLights(engine.featureMap(ui.state, id), engine.features[id]?.max || 1);
     key.replaceChildren(el("span", { class: "swatch ember" }), `Where ${ui.toward && ui.feature == null ? switchName(id) : litName(id)} lights up`);
-  } else if (on != null) {
-    // The switch on this picture: where it already lights up, plus the even glow of turning it
-    // up everywhere, brighter as the strength goes up.
-    const peak = engine.features[on]?.max || 1;
-    const lit = engine.featureMap(ui.state, on).map((v) => v + ui.push * peak);
-    paintLights(lit, 3 * peak);
-    key.replaceChildren(el("span", { class: "swatch ember" }), ui.push ? `${switchName(on)}, turned up ×${ui.push} everywhere` : `Where ${switchName(on)} lights up by itself`);
+  } else if (on != null && ui.drop.boost !== null) {
+    // The feature dropped on the picture (the one found, or the random one): where it already
+    // lights up, plus the even glow of turning it up everywhere, brighter as the strength goes up.
+    const random = ui.drop.boost === "ctl" && ui.boostControl?.ids.length;
+    const f = random ? ui.boostControl.ids[0] : on;
+    const peak = engine.features[f]?.max || 1;
+    const lit = engine.featureMap(ui.state, f);
+    paintLights(lit.map((v) => v + ui.push * peak), 3 * peak);
+    const name = random ? "The random feature" : switchName(on);
+    key.replaceChildren(el("span", { class: "swatch ember" }), ui.push ? `${name}, turned up ×${ui.push} everywhere` : `Where ${name} lights up by itself`);
   } else if (ui.view === "inside") {
     // The switch pointed at in the list, else (with no spot) the first one, so the picture is lit.
     const lit = ui.hover ?? (ui.spot == null ? ui.active?.[0]?.id : null);
@@ -1127,6 +1132,11 @@ function render() {
 
 function renderPanel() {
   const body = $("panel-body");
+  // A feature dropped on the picture belongs to the answer card on show; the new view adds its own.
+  if (ui.feature != null || ui.view === "inside") {
+    $("stage").querySelector(".drop-stamp")?.remove();
+    $("stage").classList.remove("dropped", "dropped-now");
+  }
   if (!ui.state) {
     if (!ui.live) body.replaceChildren(el("div", { class: "view" }, el("p", { class: "muted" }, "It reads this picture as soon as the model is ready.")));
     return;
@@ -1252,60 +1262,56 @@ function backButton() {
   return el("button", { class: "back", type: "button", "data-testid": "back", onclick: backToInside }, "← All features");
 }
 
-// One way to show every experiment's answer: the chance it calls the picture a word as it is,
-// after the edit, and after the same edit to random features, each as a bar. A row that turned
-// one feature up or off shows that feature by where it lights up on other photos, so the random
-// control is a feature you can see too. Used by make it see, switch off and a switch's own card,
-// so the three read the same.
-function beforeAfter({ word, before, after, nowLabel, ids = [], control = null, controlLabel = "+ random feature", controlIds = [], testid = null, extra = [], cap = null }) {
-  const boost = testid === "boost";
-  const row = (kind, label, p, shown, numTestid) =>
-    el(
-      "div",
-      { class: `arow ${kind}` },
-      el("span", { class: "what" }, label, shown.length === 1 ? previewsOf(shown[0]) : null),
-      el("span", { class: "meter", "aria-hidden": "true" }, el("i", { style: `width:${(p * 100).toFixed(1)}%` })),
-      el("b", { "data-testid": numTestid }, pct(p)),
-    );
-  return el(
-    "div",
-    { class: "answer", id: boost ? "answer" : null, "data-testid": testid },
-    el("p", { class: "cap" }, cap || `Chance it calls this “${word}”`),
-    row("was", "As it is", before, [], boost ? "flip-before" : null),
-    row("now", nowLabel, after, ids, boost ? "flip-after" : null),
-    control != null ? row("ctl", controlLabel, control, controlIds, boost ? "flip-control" : `${testid}-control`) : null,
-    ...extra,
-  );
+// One way to show every experiment's answer: what the model sees (words sized by how likely it
+// says each, static/drop.js) and two features to drop onto the picture, the edit and the same edit
+// to random features. The edit is on to start with; tap or drop the random one to compare, tap the
+// one that is on to see the picture as it is. Used by make it see, switch off and a switch's own
+// card, so the three read the same.
+const listOf = (seen, w) => {
+  const order = [...seen.prob.keys()].sort((a, b) => seen.prob[b] - seen.prob[a]).slice(0, N_WORDS + 2);
+  if (w != null && !order.includes(w)) order.push(w);
+  return order.map((i) => [engine.vocab[i], seen.prob[i]]);
+};
+const faceOf = (ids) => () => el("span", { class: "face" }, ids.length ? previewsOf(ids[0]) : null);
+
+function answerDrop({ w, before, after, control = null, label, ids = [], controlLabel = "+ random feature", controlIds = [], testid, id = null, extra = [] }) {
+  const tokens = [{ kind: "now", label, face: faceOf(ids) }];
+  if (control) tokens.push({ kind: "ctl", label: controlLabel, face: faceOf(controlIds) });
+  const kind = testid in ui.drop ? ui.drop[testid] : "now";
+  const card = dropCard({
+    word: engine.vocab[w],
+    states: { as: listOf(before, w), now: listOf(after, w), ctl: control ? listOf(control, w) : null },
+    tokens,
+    stage: $("stage"),
+    kind: kind === "ctl" && !control ? "now" : kind,
+    from: document.querySelector(`.answer[data-testid="${testid}"]`),
+    onChange: (k) => {
+      ui.drop[testid] = k;
+      drawHeat();
+    },
+  });
+  return el("div", { class: "answer", id, "data-testid": testid }, card, ...extra);
 }
 
 // The answer: how likely it says the word before and with the switch on, the random switch
 // beside it, and what it says most.
 function answerCard() {
   const w = ui.word;
-  const word = engine.vocab[w];
-  const before = ui.state.seen.prob[w];
+  if (!ui.boost) return el("div", { class: "answer", id: "answer", "data-testid": "boost" }, el("p", { class: "atop" }, ui.live ? "Turning the feature up…" : "Turning the feature up as soon as the model is ready."));
   const control = ui.boostControl;
-  if (!ui.boost) {
-    const box = beforeAfter({ word, before, after: before, nowLabel: "", testid: "boost" });
-    box.querySelector(".arow.now").replaceWith(el("p", { class: "atop" }, ui.live ? "Turning the feature up…" : "Turning the feature up as soon as the model is ready."));
-    return box;
-  }
-  const after = ui.boost.prob[w];
-  const top = topWord(ui.boost);
-  const wins = top === w;
-  return beforeAfter({
-    word,
-    before,
-    after,
-    nowLabel: "+ feature",
+  const wins = topWord(ui.boost) === w;
+  return answerDrop({
+    w,
+    before: ui.state.seen,
+    after: ui.boost,
+    control: control?.ids.length ? control.seen : null,
+    label: "feature",
     ids: [...ui.on],
-    control: control?.ids.length ? control.seen.prob[w] : null,
+    controlLabel: "random feature",
     controlIds: control?.ids || [],
     testid: "boost",
-    extra: [
-      wins ? null : el("p", { class: "atop" }, `It still calls it “${engine.vocab[top]}”.`),
-      !wins && after < 0.01 && ui.push === 2 ? el("p", { class: "atop" }, "Not enough to change its mind here. Try another feature or picture.") : null,
-    ],
+    id: "answer",
+    extra: [!wins && ui.boost.prob[w] < 0.01 && ui.push === 2 ? el("p", { class: "atop" }, "Not enough to change its mind here. Try another feature or picture.") : null],
   });
 }
 
@@ -1548,8 +1554,8 @@ function whyView(word) {
   const waiting = !ui.live && ui.off.size && !ui.result;
   return [
     el("p", { class: "muted" }, list.length ? `These features push it most towards “${word}”. Turn them off and watch it change its mind.` : `No feature on this picture stands out as the reason.`),
-    resultCard(word),
-    wordList(ui.result || seen, ui.result ? seen : null, { pick: false }),
+    resultCard(),
+    ui.result ? null : wordList(seen, null, { pick: false }),
     el(
       "div",
       { class: "flist" },
@@ -1596,22 +1602,19 @@ function whyView(word) {
   ];
 }
 
-function resultCard(word) {
+function resultCard() {
   if (!ui.result) return null;
-  const w = ui.word;
-  const before = ui.state.seen.prob[w];
-  const after = ui.result.prob[w];
   const n = ui.off.size;
   const control = ui.control;
-  const sw = (k) => `${k} feature${k === 1 ? "" : "s"}`;
-  return beforeAfter({
-    word,
-    before,
-    after,
-    nowLabel: `− ${sw(n)}`,
+  const sw = (k, random = "") => `${k} ${random}feature${k === 1 ? "" : "s"} off`;
+  return answerDrop({
+    w: ui.word,
+    before: ui.state.seen,
+    after: ui.result,
+    control: control?.seen || null,
+    label: sw(n),
     ids: [...ui.off],
-    control: control ? control.seen.prob[w] : null,
-    controlLabel: control ? `− ${control.ids.length} random feature${control.ids.length === 1 ? "" : "s"}` : "",
+    controlLabel: control ? sw(control.ids.length, "random ") : "",
     controlIds: control?.ids || [],
     testid: "result",
   });
@@ -1663,19 +1666,18 @@ function detailView() {
   for (let i = 1; i < after.prob.length; i++) if (after.prob[i] - before.prob[i] > after.prob[w] - before.prob[w]) w = i;
   const ctl = ui.detailControl;
   const noMore = ctl && Math.abs(after.prob[w] - before.prob[w]) <= Math.abs(ctl.prob[w] - before.prob[w]);
-  return [
-    beforeAfter({
-      word: engine.vocab[w],
-      before: before.prob[w],
-      after: after.prob[w],
-      nowLabel: "+ this feature",
-      control: ctl ? ctl.prob[w] : null,
-      controlIds: ctl ? [randomSwitch(ui.feature)] : [],
-      testid: "detail",
-      extra: [noMore ? el("p", { class: "atop" }, "This feature does no more than a random one here.") : null],
-    }),
-    wordList(after, before, { pick: false, skip: w }),
-  ];
+  return answerDrop({
+    w,
+    before,
+    after,
+    control: ctl,
+    label: "this feature",
+    ids: [ui.feature],
+    controlLabel: "random feature",
+    controlIds: ctl ? [randomSwitch(ui.feature)] : [],
+    testid: "detail",
+    extra: [noMore ? el("p", { class: "atop" }, "This feature does no more than a random one here.") : null],
+  });
 }
 
 // ------------------------------------------------------------------ gallery (in the background)

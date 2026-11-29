@@ -138,20 +138,31 @@ def test_home_leads_with_the_switch():
     word = json.loads((pack_dir / "vocab.json").read_text(encoding="utf-8"))[flip["word"]]
     # The picture opens the playground on that same switch; the button opens it on what lights up.
     assert f'href="/live/#p={HERO_SAMPLE}&amp;w={word}" data-testid="hero-picture"' in page
+    # The answer card is the playground's own (static/drop.js), fed the baked words: as it is, with
+    # the feature, with the random one. The feature moves the word, a random one does not.
     w = str(flip["word"])
-    assert f"Chance it calls this “{word}”" in text
-    for value in (flip["prob"][w], flip["boost"][w], flip["control"]["prob"][w]):
-        assert escape(_pct(value)) in text
     assert flip["boost"][w] > 2 * flip["control"]["prob"][w]
+    assert '<script type="module" src="/static/hero.js"></script>' in page
+    assert all((ROOT / "static" / f).is_file() for f in ("drop.js", "hero.js"))
+    data = json.loads(re.search(r'<script type="application/json" id="hero-data">(.*?)</script>', page, re.S).group(1))
+    assert data["word"] == word
+    vocab = json.loads((pack_dir / "vocab.json").read_text(encoding="utf-8"))
+    for kind, sparse in (("as", flip["prob"]), ("now", flip["boost"]), ("ctl", flip["control"]["prob"])):
+        got = dict(data["states"][kind])
+        assert got[word] == round(sparse[w], 6)
+        assert [p for _, p in data["states"][kind]] == sorted(got.values(), reverse=True)
+        assert set(got) == {vocab[int(i)] for i in sparse}
+    assert data["states"]["now"][0][0] == word  # with the feature on, it is the word it sees most
+    # Without scripts the card still shows the answer with the feature on.
+    card = re.search(r'data-testid="hero-card">(.*?)</div></div>', page, re.S).group(1)
+    assert word in card and escape(_pct(flip["boost"][w])) in card
     # Each feature is shown by where it lights up in other photos (the playground's gallery crops):
     # the one turned on and the random one, so a visitor sees what each is, not only a number.
     firsts = json.loads((pack_dir / "gallery" / "firsts.json").read_text(encoding="utf-8"))
     for kind, feature in (("after", flip["on"][0]), ("control", flip["control"]["ids"][0])):
-        row = re.search(rf'data-testid="hero-{kind}">(.*?)</b></span>', page, re.S).group(1)
-        shown = re.findall(r'<img src="/live/packs/[^"]+/(gallery/[^"]+)"', row)
+        shown = [re.search(r"/(gallery/[^/]+)$", c["src"]).group(1) for c in data["crops"][kind]]
         assert shown and shown == [firsts["pictures"][t[0]] for t in firsts["top"][str(feature)][: len(shown)]]
         assert all((ROOT / "live" / "packs" / HERO_PACK / s).is_file() for s in shown)
-    assert "<img" not in re.search(r'data-testid="hero-before">(.*?)</b></span>', page, re.S).group(1)
     for gone in ("/droid/", "/results/", "/demos/", "/fake/", "/picker/", "Synthetic", 'data-testid="doors"'):
         assert gone not in page
     assert "\u2014" not in page
