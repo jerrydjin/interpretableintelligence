@@ -77,7 +77,7 @@ export function dropCard({ word, states, tokens, stage, kind = "now", onChange =
   const row = node("div", "tokens");
   const hint = node("p", "drop-hint-line", "Drop one on the picture, or tap it.");
   card.append(node("p", "cap", "It sees"), cloud, row);
-  if (dropCard.used) hint.classList.add("gone");
+  if (dropCard.used || !tokens.length) hint.classList.add("gone"); // with no features yet, it keeps their place
   card.append(hint);
   let current = kind;
   const buttons = new Map();

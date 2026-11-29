@@ -438,3 +438,36 @@ button.wrow:hover, button.wrow:focus-visible { background: var(--well); }
 .credit-tag summary:hover, .credit-tag[open] summary { opacity: 1; }
 .credit-tag #credit { order: -1; margin-bottom: 6px; padding: 8px 10px; border-radius: 10px; background: rgb(0 0 0 / 0.7); color: #fff; line-height: 1.4; overflow-wrap: anywhere; }
 .fname .fnum { margin-left: 6px; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+/* ------------------------------------------------------------ why it sees a word */
+/* The features that push it towards the word, each a stack of the photos it lights up on most.
+   Tap one to switch it off: its stack closes and greys, and the words above glide to the new
+   answer. The arrow opens the feature's own card. */
+.wstacks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 20px; }
+@media (max-width: 520px) { .wstacks { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.wstack { position: relative; min-width: 0; }
+.wtoggle {
+  width: 100%; display: grid; justify-items: start; gap: 10px; padding: 14px 14px 12px; margin: 0;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--sheet); color: var(--ink);
+  font: inherit; font-size: var(--t-small); text-align: left; cursor: pointer;
+  transition: background 0.3s ease, border-color 0.3s ease, transform 0.2s ease;
+}
+.wtoggle:hover { border-color: var(--line-2); }
+.wtoggle:active { transform: scale(0.98); }
+.wtoggle .fname { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: color 0.3s ease; }
+.wtoggle .face .previews canvas { width: 40px; height: 40px; border-radius: 8px; box-shadow: 0 0 0 2px var(--sheet); transition: margin 0.45s cubic-bezier(.22, .9, .3, 1), filter 0.4s ease, opacity 0.4s ease, box-shadow 0.3s ease; }
+.wtoggle .face .previews canvas + canvas { margin-left: -12px; }
+.wstack:hover .wtoggle .face .previews canvas + canvas { margin-left: -6px; }
+.wstack.off .wtoggle { background: var(--well); border-color: transparent; }
+.wstack.off .wtoggle .face .previews canvas { filter: grayscale(1); opacity: 0.45; box-shadow: 0 0 0 2px var(--well); }
+.wstack.off .wtoggle .face .previews canvas + canvas { margin-left: -32px; }
+.wstack.off .fname { color: var(--ink-3); text-decoration: line-through; text-decoration-color: var(--line-2); }
+.wmore {
+  position: absolute; top: 10px; right: 10px; width: 26px; height: 26px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--ink-3); font: inherit; font-size: 14px; cursor: pointer; opacity: 0;
+  transition: opacity 0.2s ease, background 0.2s ease, color 0.2s ease;
+}
+.wstack:hover .wmore, .wmore:focus-visible { opacity: 1; }
+.wmore:hover { background: var(--well); color: var(--ink); }
+@media (hover: none) { .wmore { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .wtoggle, .wtoggle .face .previews canvas { transition: none; } }
