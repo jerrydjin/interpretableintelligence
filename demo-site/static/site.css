@@ -173,12 +173,27 @@ h3 { font-size: var(--t-lead); line-height: 1.25; margin: 28px 0 8px; }
 .stage video { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--radius-sm); background: #000; }
 .tiles { display: flex; gap: 4px; }
 .tile { width: 44px; height: 44px; border-radius: 6px; background-repeat: no-repeat; background-color: #000; }
-/* The home picture's switch: how much it sees the word before, with the switch, with a random one. */
-.hero-flip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; color: var(--paper); font-size: var(--t-small); padding: 0 4px 4px; }
-.hero-q { grid-column: 1 / -1; color: var(--ink-3); }
-.hero-col { display: flex; flex-direction: column; gap: 2px; }
-.hero-col b { font-family: var(--serif); font-weight: 400; font-size: 30px; line-height: 1.1; letter-spacing: var(--serif-track); }
-.hero-col.on b { color: var(--signal); }
+/* The home picture's answer: as it is, with the feature, with a random one. Each feature is shown by
+   where it lights up on other photos; each answer is a bar. */
+.hero-flip { display: grid; gap: 10px; color: var(--paper); font-size: var(--t-small); padding: 2px 4px 4px; }
+.hero-q { color: var(--ink-3); }
+.hero-row { display: grid; grid-template-columns: 224px minmax(0, 1fr) 64px; gap: 12px; align-items: center; }
+.hero-row .what { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--ink-3); white-space: nowrap; }
+.hero-row.after .what { color: var(--paper); }
+.crops { display: flex; gap: 3px; }
+.crop { position: relative; width: 30px; height: 30px; border-radius: 4px; overflow: hidden; background: #000; flex: none; }
+.crop img { position: absolute; max-width: none; height: auto; }
+.hero-row .meter { height: 6px; border-radius: 3px; background: rgba(255, 255, 255, 0.08); overflow: hidden; }
+.hero-row .meter i { display: block; height: 100%; min-width: 2px; border-radius: 3px; background: var(--ink-3); }
+.hero-row.after .meter i { background: var(--signal); }
+.hero-row b { font-family: var(--serif); font-weight: 400; font-size: 24px; line-height: 1; letter-spacing: var(--serif-track); text-align: right; }
+.hero-row.after b { color: var(--signal); }
+@media (max-width: 480px) {
+  .hero-row { grid-template-columns: minmax(0, 1fr) 56px; row-gap: 4px; }
+  .hero-row .what { grid-column: 1 / -1; justify-content: flex-start; }
+  .crop { width: 26px; height: 26px; }
+  .hero-row b { font-size: 20px; }
+}
 
 /* ------------------------------------------------------------ explore */
 .id { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 0.8em; color: var(--ink-3); font-weight: 400; letter-spacing: 0; }

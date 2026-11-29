@@ -143,6 +143,15 @@ def test_home_leads_with_the_switch():
     for value in (flip["prob"][w], flip["boost"][w], flip["control"]["prob"][w]):
         assert escape(_pct(value)) in text
     assert flip["boost"][w] > 2 * flip["control"]["prob"][w]
+    # Each feature is shown by where it lights up in other photos (the playground's gallery crops):
+    # the one turned on and the random one, so a visitor sees what each is, not only a number.
+    firsts = json.loads((pack_dir / "gallery" / "firsts.json").read_text(encoding="utf-8"))
+    for kind, feature in (("after", flip["on"][0]), ("control", flip["control"]["ids"][0])):
+        row = re.search(rf'data-testid="hero-{kind}">(.*?)</b></span>', page, re.S).group(1)
+        shown = re.findall(r'<img src="/live/packs/[^"]+/(gallery/[^"]+)"', row)
+        assert shown and shown == [firsts["pictures"][t[0]] for t in firsts["top"][str(feature)][: len(shown)]]
+        assert all((ROOT / "live" / "packs" / HERO_PACK / s).is_file() for s in shown)
+    assert "<img" not in re.search(r'data-testid="hero-before">(.*?)</b></span>', page, re.S).group(1)
     for gone in ("/droid/", "/results/", "/demos/", "/fake/", "/picker/", "Synthetic", 'data-testid="doors"'):
         assert gone not in page
     assert "\u2014" not in page
