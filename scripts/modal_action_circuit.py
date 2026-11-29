@@ -33,7 +33,7 @@ image = (
     modal.Image.debian_slim(python_version="3.11")
     .apt_install("git")
     .pip_install("torch==2.7.1", "torchvision==0.22.1", "pillow", "einops", "timm", "tensordict", "omegaconf", "pyyaml",
-                 "ruamel.yaml", "matplotlib", "tqdm", "huggingface_hub", "scipy", "decord", "h5py", "pandas",
+                 "ruamel.yaml", "matplotlib", "tqdm", "huggingface_hub", "lpips", "scipy", "decord", "h5py", "pandas",
                  "opencv-python-headless", "pymunk<7", "pygame", "shapely", "scikit-image", "gym")
     .run_commands(
         f"git clone -q https://github.com/facebookresearch/jepa-wms.git {JEPAWMS}",
@@ -53,7 +53,27 @@ image = (
 app = modal.App("ii-action-circuit", image=image)
 
 
+def _drop_heads() -> None:
+    """The Push-T configs also load pixel and state decoders (one from a training-log path that is not
+    published). The circuit test reads only the encoder and predictor, so drop the heads."""
+    import glob
+
+    import yaml
+
+    def drop(d):
+        if isinstance(d, dict):
+            d.pop("heads_cfg", None)
+            for v in d.values():
+                drop(v)
+
+    for p in glob.glob(f"{JEPAWMS}/configs/evals/simu_env_planning/pt/*/*.yaml"):
+        cfg = yaml.safe_load(Path(p).read_text())
+        drop(cfg)
+        Path(p).write_text(yaml.safe_dump(cfg, sort_keys=False))
+
+
 def _run(tag: str, *extra: str) -> dict:
+    _drop_heads()
     dest = f"{RESULTS}/{tag}"
     cmd = ["ii", "action-circuit", "--out", dest, "--code-dir", JEPAWMS, *extra]
     print("$", " ".join(cmd), flush=True)
