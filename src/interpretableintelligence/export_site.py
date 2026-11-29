@@ -181,7 +181,61 @@ def _hero_flip() -> dict:
         "after": flip["boost"][w],
         "control": flip["control"]["prob"][w],
         "of": flip["control"]["of"],
+        "ids": {"after": flip["on"][0], "control": flip["control"]["ids"][0]},
+        "crops": {"after": _crops(pack_dir, flip["on"][0]), "control": _crops(pack_dir, flip["control"]["ids"][0])},
     }
+
+
+def _jpeg_size(path: Path) -> tuple[int, int]:
+    """Width and height of a baseline or progressive JPEG, read from its frame header."""
+    data = path.read_bytes()
+    i = 2
+    while i < len(data):
+        marker, length = data[i + 1], int.from_bytes(data[i + 2 : i + 4], "big")
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            return int.from_bytes(data[i + 7 : i + 9], "big"), int.from_bytes(data[i + 5 : i + 7], "big")
+        i += 2 + length
+    raise ValueError(f"no frame header in {path}")
+
+
+def _crops(pack_dir: Path, feature: int, n: int = 3) -> list[dict]:
+    """Where a feature lights up most on other photos: the playground's own crops (gallery/firsts.json),
+    as an image placed inside a square window (percent of the window, so it scales with it)."""
+    firsts = json.loads((pack_dir / "gallery" / "firsts.json").read_text(encoding="utf-8"))
+    grid = 14  # patches per side of the model's square view
+    out = []
+    for pic, x, y, side in firsts["top"].get(str(feature), [])[:n]:
+        rel = firsts["pictures"][pic]
+        w, h = _jpeg_size(pack_dir / rel)
+        sq = min(w, h)
+        scale = 100 * grid / (side * sq)  # percent of the window per image pixel
+        out.append({
+            "src": f"/live/packs/{HERO_PACK}/{rel}",
+            "width": round(w * scale, 3),
+            "left": round(-((w - sq) / 2 + x * sq / grid) * scale, 3),
+            "top": round(-((h - sq) / 2 + y * sq / grid) * scale, 3),
+        })
+    if not out:
+        raise ValueError(f"feature {feature} has no gallery pictures to show")
+    return out
+
+
+def _hero_row(kind: str, label: str, flip: dict) -> str:
+    """One answer on the home picture: what was done (and, for a feature, what it lights up on in
+    other photos), and the chance it calls the picture the word, as a bar."""
+    crops = "".join(
+        f'<span class="crop"><img src="{c["src"]}" alt="" loading="lazy" '
+        f'style="width:{c["width"]}%;left:{c["left"]}%;top:{c["top"]}%"></span>'
+        for c in flip.get("crops", {}).get(kind, [])
+    )
+    if crops:
+        feature = flip["ids"][kind]
+        crops = f'<span class="crops" title="Feature {feature}: where it lights up most in other photos">{crops}</span>'
+    bar = f'<span class="meter"><i style="width:{flip[kind] * 100:.1f}%"></i></span>'
+    return (
+        f'<span class="hero-row {kind}" data-testid="hero-{kind}">'
+        f'<span class="what">{label}{crops}</span>{bar}<b>{escape(_pct(flip[kind]))}</b></span>'
+    )
 
 
 def _pct(p: float) -> str:
@@ -203,10 +257,7 @@ def _write_home(path: Path, summary: dict, run: dict) -> None:
     picture = f"/live/packs/{HERO_PACK}/samples/{HERO_SAMPLE}.jpg"
     flip = _hero_flip()
     word = escape(flip["word"])
-    cols = "".join(
-        f'<span class="hero-col{" on" if kind == "after" else ""}"><span>{label}</span><b>{escape(_pct(flip[kind]))}</b></span>'
-        for kind, label in (("before", "Feature off"), ("after", "Feature on"), ("control", "Random feature"))
-    )
+    rows = "".join(_hero_row(kind, label, flip) for kind, label in (("before", "As it is"), ("after", "+ feature"), ("control", "+ random feature")))
     body = f"""
     <section class="hero hero-split">
       <div>
@@ -216,7 +267,7 @@ def _write_home(path: Path, summary: dict, run: dict) -> None:
       </div>
       <figure class="stage">
         <a href="/live/#p={HERO_SAMPLE}&amp;w={word}" data-testid="hero-picture"><img src="{picture}" alt="A robot arm at a table, from the playground" class="stage-picture"></a>
-        <figcaption class="hero-flip" data-testid="hero-flip"><span class="hero-q">Chance it calls this “{word}”</span>{cols}</figcaption>
+        <figcaption class="hero-flip" data-testid="hero-flip"><span class="hero-q">Chance it calls this “{word}”</span>{rows}</figcaption>
       </figure>
     </section>
     """
