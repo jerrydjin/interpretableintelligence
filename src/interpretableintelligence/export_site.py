@@ -90,6 +90,8 @@ def export_site(out_dir: Path, groot_dir: Path | None = None, vjepa_dir: Path | 
 def _copy_static(dest: Path) -> None:
     dest.mkdir(parents=True)
     shutil.copy2(STATIC / "site.css", dest / "site.css")
+    shutil.copy2(STATIC / "drop.js", dest / "drop.js")  # the answer card, home page and playground
+    shutil.copy2(STATIC / "hero.js", dest / "hero.js")  # puts it on the home picture
     fonts = STATIC / "fonts"
     if fonts.is_dir():
         shutil.copytree(fonts, dest / "fonts")
@@ -183,6 +185,11 @@ def _hero_flip() -> dict:
         "of": flip["control"]["of"],
         "ids": {"after": flip["on"][0], "control": flip["control"]["ids"][0]},
         "crops": {"after": _crops(pack_dir, flip["on"][0]), "control": _crops(pack_dir, flip["control"]["ids"][0])},
+        "words": {
+            "before": _hero_words(flip["prob"], vocab),
+            "after": _hero_words(flip["boost"], vocab),
+            "control": _hero_words(flip["control"]["prob"], vocab),
+        },
     }
 
 
@@ -220,21 +227,31 @@ def _crops(pack_dir: Path, feature: int, n: int = 3) -> list[dict]:
     return out
 
 
-def _hero_row(kind: str, label: str, flip: dict) -> str:
-    """One answer on the home picture: what was done (and, for a feature, what it lights up on in
-    other photos), and the chance it calls the picture the word, as a bar."""
-    crops = "".join(
-        f'<span class="crop"><img src="{c["src"]}" alt="" loading="lazy" '
-        f'style="width:{c["width"]}%;left:{c["left"]}%;top:{c["top"]}%"></span>'
-        for c in flip.get("crops", {}).get(kind, [])
+def _hero_words(sparse: dict, vocab: list[str]) -> list[list]:
+    """A baked answer's words (instant.json keeps the ones that matter), most likely first."""
+    return [[vocab[int(w)], round(p, 6)] for w, p in sorted(sparse.items(), key=lambda kv: -kv[1])]
+
+
+def _hero_card(flip: dict) -> str:
+    """The home picture's answer card: what the model sees, and the feature and a random one to drop
+    onto the picture (static/drop.js, the playground's own card). The words are its baked answers;
+    without scripts the card shows them with the feature on."""
+    data = {
+        "word": flip["word"],
+        "states": {"as": flip["words"]["before"], "now": flip["words"]["after"], "ctl": flip["words"]["control"]},
+        "crops": flip["crops"],
+    }
+    words = "".join(
+        f'<span class="dw{" t" if w == flip["word"] else ""}" style="font-size:{15 + 41 * p ** 0.5:.1f}px">{escape(w)}'
+        + (f"<small>{escape(_pct(p))}</small>" if w == flip["word"] else "")
+        + "</span>"
+        for w, p in flip["words"]["after"][:6]
     )
-    if crops:
-        feature = flip["ids"][kind]
-        crops = f'<span class="crops" title="Feature {feature}: where it lights up most in other photos">{crops}</span>'
-    bar = f'<span class="meter"><i style="width:{flip[kind] * 100:.1f}%"></i></span>'
+    blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     return (
-        f'<span class="hero-row {kind}" data-testid="hero-{kind}">'
-        f'<span class="what">{label}{crops}</span>{bar}<b>{escape(_pct(flip[kind]))}</b></span>'
+        f'<div class="drop" data-testid="hero-card"><p class="cap">It sees</p><div class="cloud">{words}</div></div>'
+        f'<script type="application/json" id="hero-data">{blob}</script>'
+        '<script type="module" src="/static/hero.js"></script>'
     )
 
 
@@ -257,7 +274,6 @@ def _write_home(path: Path, summary: dict, run: dict) -> None:
     picture = f"/live/packs/{HERO_PACK}/samples/{HERO_SAMPLE}.jpg"
     flip = _hero_flip()
     word = escape(flip["word"])
-    rows = "".join(_hero_row(kind, label, flip) for kind, label in (("before", "As it is"), ("after", "+ feature"), ("control", "+ random feature")))
     body = f"""
     <section class="hero hero-split">
       <div>
@@ -267,7 +283,7 @@ def _write_home(path: Path, summary: dict, run: dict) -> None:
       </div>
       <figure class="stage">
         <a href="/live/#p={HERO_SAMPLE}&amp;w={word}" data-testid="hero-picture"><img src="{picture}" alt="A robot arm at a table, from the playground" class="stage-picture"></a>
-        <figcaption class="hero-flip" data-testid="hero-flip"><span class="hero-q">Chance it calls this “{word}”</span>{rows}</figcaption>
+        <figcaption class="hero-flip" data-testid="hero-flip">{_hero_card(flip)}</figcaption>
       </figure>
     </section>
     """
