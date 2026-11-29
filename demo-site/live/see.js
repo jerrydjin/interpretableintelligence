@@ -514,6 +514,7 @@ async function loadFirsts() {
     ui.firsts.read = index.read;
     const box = $("active");
     if (box) box.replaceWith(activeView());
+    $("answer")?.replaceWith(answerCard());
   } catch {
     ui.firsts = null;
   }
@@ -1251,22 +1252,28 @@ function backButton() {
   return el("button", { class: "back", type: "button", "data-testid": "back", onclick: backToInside }, "← All features");
 }
 
-// One way to show every experiment's answer: the chance it calls the picture a word, before and
-// after the edit, with the random control beside it. Used by make it see, switch off and a
-// switch's own card, so the three read the same.
-function beforeAfter({ word, before, after, wasLabel, nowLabel, control = null, controlLabel = "A random feature instead", testid = null, extra = [], cap = null }) {
-  return el(
-    "div",
-    { class: "answer", id: testid === "boost" ? "answer" : null, "data-testid": testid },
-    el("p", { class: "cap" }, cap || `Chance it calls this “${word}”`),
+// One way to show every experiment's answer: the chance it calls the picture a word as it is,
+// after the edit, and after the same edit to random features, each as a bar. A row that turned
+// one feature up or off shows that feature by where it lights up on other photos, so the random
+// control is a feature you can see too. Used by make it see, switch off and a switch's own card,
+// so the three read the same.
+function beforeAfter({ word, before, after, nowLabel, ids = [], control = null, controlLabel = "+ random feature", controlIds = [], testid = null, extra = [], cap = null }) {
+  const boost = testid === "boost";
+  const row = (kind, label, p, shown, numTestid) =>
     el(
       "div",
-      { class: "anum" },
-      el("span", { class: "was", "data-testid": testid === "boost" ? "flip-before" : null }, pct(before), el("small", {}, wasLabel)),
-      el("span", { class: "arrow", "aria-hidden": "true" }, "→"),
-      el("span", { class: "now", "data-testid": testid === "boost" ? "flip-after" : null }, pct(after), el("small", {}, nowLabel)),
-    ),
-    control != null ? el("p", { class: "actl", "data-testid": testid === "boost" ? "flip-control" : `${testid}-control` }, `${controlLabel}: `, el("b", {}, pct(control))) : null,
+      { class: `arow ${kind}` },
+      el("span", { class: "what" }, label, shown.length === 1 ? previewsOf(shown[0]) : null),
+      el("span", { class: "meter", "aria-hidden": "true" }, el("i", { style: `width:${(p * 100).toFixed(1)}%` })),
+      el("b", { "data-testid": numTestid }, pct(p)),
+    );
+  return el(
+    "div",
+    { class: "answer", id: boost ? "answer" : null, "data-testid": testid },
+    el("p", { class: "cap" }, cap || `Chance it calls this “${word}”`),
+    row("was", "As it is", before, [], boost ? "flip-before" : null),
+    row("now", nowLabel, after, ids, boost ? "flip-after" : null),
+    control != null ? row("ctl", controlLabel, control, controlIds, boost ? "flip-control" : `${testid}-control`) : null,
     ...extra,
   );
 }
@@ -1278,7 +1285,11 @@ function answerCard() {
   const word = engine.vocab[w];
   const before = ui.state.seen.prob[w];
   const control = ui.boostControl;
-  if (!ui.boost) return el("div", { class: "answer", id: "answer", "data-testid": "boost" }, el("p", { class: "cap" }, `Chance it calls this “${word}”`), el("div", { class: "anum" }, el("span", { class: "was" }, pct(before))), el("p", { class: "actl" }, ui.live ? "Turning the feature up…" : "Turning the feature up as soon as the model is ready."));
+  if (!ui.boost) {
+    const box = beforeAfter({ word, before, after: before, nowLabel: "", testid: "boost" });
+    box.querySelector(".arow.now").replaceWith(el("p", { class: "atop" }, ui.live ? "Turning the feature up…" : "Turning the feature up as soon as the model is ready."));
+    return box;
+  }
   const after = ui.boost.prob[w];
   const top = topWord(ui.boost);
   const wins = top === w;
@@ -1286,9 +1297,10 @@ function answerCard() {
     word,
     before,
     after,
-    wasLabel: "as it is",
-    nowLabel: ui.push ? `turned up ×${ui.push}` : "as it is",
+    nowLabel: "+ feature",
+    ids: [...ui.on],
     control: control?.ids.length ? control.seen.prob[w] : null,
+    controlIds: control?.ids || [],
     testid: "boost",
     extra: [
       wins ? null : el("p", { class: "atop" }, `It still calls it “${engine.vocab[top]}”.`),
@@ -1596,10 +1608,11 @@ function resultCard(word) {
     word,
     before,
     after,
-    wasLabel: "as it is",
-    nowLabel: `${sw(n)} off`,
+    nowLabel: `− ${sw(n)}`,
+    ids: [...ui.off],
     control: control ? control.seen.prob[w] : null,
-    controlLabel: control ? `${control.ids.length} random feature${control.ids.length === 1 ? "" : "s"} off instead` : "",
+    controlLabel: control ? `− ${control.ids.length} random feature${control.ids.length === 1 ? "" : "s"}` : "",
+    controlIds: control?.ids || [],
     testid: "result",
   });
 }
@@ -1655,9 +1668,9 @@ function detailView() {
       word: engine.vocab[w],
       before: before.prob[w],
       after: after.prob[w],
-      wasLabel: "as it is",
-      nowLabel: `turned up ×${ui.strength.add}`,
+      nowLabel: "+ this feature",
       control: ctl ? ctl.prob[w] : null,
+      controlIds: ctl ? [randomSwitch(ui.feature)] : [],
       testid: "detail",
       extra: [noMore ? el("p", { class: "atop" }, "This feature does no more than a random one here.") : null],
     }),
