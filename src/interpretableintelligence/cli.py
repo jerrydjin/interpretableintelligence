@@ -1201,6 +1201,9 @@ def freeze_check_cmd(
     typer.echo(line("change predicted", "change_predicted"))
     typer.echo(line("change from the action", "change_from_action"))
     typer.echo(line("moving thing noticed", "moving_noticed"))
+    typer.echo(f"stops short: {result['stops_short']}")
+    typer.echo(line("k* (best scale)", "k_star"))
+    typer.echo(line("error removed at k*", "gain_at_k_star"))
     typer.echo(f"wrote {out}")
 
 

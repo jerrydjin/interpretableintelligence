@@ -25,6 +25,22 @@ intervals from resampling whole episodes:
 2. ``no``       upper end below ``NO`` (0.60)
 3. ``unclear``  otherwise (also when no control was run and rule 2 does not apply)
 
+The frozen world can win without any bias: when much of the next frame cannot be predicted, an honest
+guess that covers only the predictable part still sits closer to now than to what happened. So the
+second, decisive question is whether the model **stops short** of the change it does predict. Scale its
+predicted change by ``k`` (``now + k * (pred - now)``) and find the ``k`` that brings it closest (squared
+error, the training loss of these models) to the real next latent, pooled over steps:
+``k* = sum <pred - now, real - now> / sum |pred - now|^2``. A model trained with a squared loss that is
+merely uncertain has ``k* = 1`` (its prediction is a conditional mean, whose error is orthogonal to it);
+``k* > 1`` means it points the right way and systematically does not go far enough. Rule, fixed before
+the run, on 95% episode-bootstrap intervals:
+
+1. ``yes``      ``k*`` lower end above ``K_YES`` (1.2), the error at ``k*`` at least ``GAIN`` (5%) below
+                the error at ``k = 1`` (lower end), and the untrained copy's ``k*`` upper end below the
+                model's lower end
+2. ``no``       ``k*`` upper end below ``K_YES`` or the gain's upper end below ``GAIN``
+3. ``unclear``  otherwise
+
 A model plugs in with two calls (``WorldModel``): ``encode_frames`` and ``predict_next``. V-JEPA 2-AC
 (``adapters.vjepa2ac``) and Meta's JEPA-WMs family (``adapters.jepawm``: DINO-WM, JEPA-WM and a
 retrained V-JEPA 2-AC) do. Offline, on recorded video; exploration, never a rollout finding, never
@@ -53,6 +69,8 @@ MIN_MOVE_M = 0.01  # arm translation per model step for a step to count as movin
 YES = 0.75
 NO = 0.60
 MARGIN = 0.20
+K_YES = 1.2
+GAIN = 0.05
 N_BOOT = 2000
 N_TILES = 6
 
@@ -161,6 +179,10 @@ def measure(
                     "frozen_wins_zero_action": bool(float(_l1(pred0[j], now).mean()) < float(_l1(pred0[j], nxt).mean())),
                     "change_predicted": _change_share(pred[j], now, nxt),
                     "change_predicted_zero_action": _change_share(pred0[j], now, nxt),
+                    # for k*: <pred - now, real - now>, |pred - now|^2, |real - now|^2 (float64 sums)
+                    "dot": float((pred[j] - now).double().flatten() @ (nxt - now).double().flatten()),
+                    "pred_sq": float((pred[j] - now).double().pow(2).sum()),
+                    "real_sq": float((nxt - now).double().pow(2).sum()),
                     "moving_noticed": bool(float(_l1(pred[j], z_lf[j].float())[sq].mean()) > float(_l1(pred[j], nxt)[sq].mean())),
                 }
             )
@@ -190,6 +212,24 @@ def _median(key: str):
     return f
 
 
+def _k_star(rs) -> float:
+    den = sum(r["pred_sq"] for r in rs)
+    return sum(r["dot"] for r in rs) / den if den > 0 else float("nan")
+
+
+def _gain_at_k_star(rs) -> float:
+    """Share of the squared error at ``k = 1`` removed by scaling the predicted change to ``k*``."""
+    k = _k_star(rs)
+    err1 = sum(r["real_sq"] - 2 * r["dot"] + r["pred_sq"] for r in rs)
+    errk = sum(r["real_sq"] - 2 * k * r["dot"] + k * k * r["pred_sq"] for r in rs)
+    total = sum(r["real_sq"] for r in rs)
+    if total <= 0:
+        return float("nan")
+    if err1 <= 1e-9 * total:
+        return 0.0  # already exact: nothing to remove
+    return 1.0 - errk / err1
+
+
 def summarize(records: list[dict], *, n_boot: int = N_BOOT, seed: int = 0) -> dict:
     def gain(rs):
         return _median("change_predicted")(rs) - _median("change_predicted_zero_action")(rs)
@@ -203,6 +243,8 @@ def summarize(records: list[dict], *, n_boot: int = N_BOOT, seed: int = 0) -> di
         "change_predicted_zero_action": _boot(records, _median("change_predicted_zero_action"), n_boot=n_boot, seed=seed),
         "change_from_action": _boot(records, gain, n_boot=n_boot, seed=seed),
         "moving_noticed": _boot(records, _mean("moving_noticed"), n_boot=n_boot, seed=seed),
+        "k_star": _boot(records, _k_star, n_boot=n_boot, seed=seed),
+        "gain_at_k_star": _boot(records, _gain_at_k_star, n_boot=n_boot, seed=seed),
     }
 
 
@@ -213,6 +255,18 @@ def verdict(model: dict, control: dict | None) -> str:
     if model["hi"] < NO:
         return "no"
     if control is not None and np.isfinite(control["hi"]) and model["lo"] > YES and model["lo"] - control["hi"] >= MARGIN:
+        return "yes"
+    return "unclear"
+
+
+def stops_short_verdict(k_star: dict, gain: dict, control_k_star: dict | None) -> str:
+    """The decisive rule: does the model point the right way and not go far enough?"""
+    if not (np.isfinite(k_star["lo"]) and np.isfinite(gain["lo"])):
+        return "insufficient_data"
+    if k_star["hi"] < K_YES or gain["hi"] < GAIN:
+        return "no"
+    beats_control = control_k_star is not None and np.isfinite(control_k_star["hi"]) and control_k_star["hi"] < k_star["lo"]
+    if k_star["lo"] > K_YES and gain["lo"] >= GAIN and beats_control:
         return "yes"
     return "unclear"
 
@@ -240,6 +294,8 @@ def write_card(result: dict, path: Path) -> None:
         ("Frozen world closer than the real next frame", _pct(m["frozen_wins"]), _pct(c["frozen_wins"]) if c else "not run"),
         ("Share of the real change it predicts (0 = frozen, 1 = real)", _num(m["change_predicted"]), _num(c["change_predicted"]) if c else "not run"),
         ("Of that, bought by the action", _num(m["change_from_action"]), _num(c["change_from_action"]) if c else "not run"),
+        ("Best scale for its predicted change, k* (1 = honest, above 1 = stops short)", _num(m["k_star"]), _num(c["k_star"]) if c else "not run"),
+        ("Error removed by scaling to k*", _pct(m["gain_at_k_star"]), _pct(c["gain_at_k_star"]) if c else "not run"),
         ("Notices when the moving thing is frozen", _pct(m["moving_noticed"]), _pct(c["moving_noticed"]) if c else "not run"),
     ]
     body = "".join(f"<tr><td>{html.escape(a)}</td><td>{b}</td><td>{d}</td></tr>" for a, b, d in rows)
@@ -253,6 +309,7 @@ main{{max-width:720px;margin:auto}}h1{{font-size:26px;margin:0 0 4px}}p{{color:v
 table{{width:100%;border-collapse:collapse}}td,th{{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}}
 th{{color:var(--mut);font-weight:500}}img{{max-width:100%;margin-top:20px;image-rendering:pixelated}}</style></head>
 <body><main><h1>{HEADLINE[result['verdict']]}</h1>
+<p>Stops short of the change it predicts: <b>{result['stops_short']}</b>.</p>
 <p>{html.escape(result['model_name'])}: {m['n_steps']} moving steps from {m['n_episodes']} episodes. Untrained copy: same model, predictor weights random.</p>
 <table><tr><th></th><th>Model</th><th>Untrained copy</th></tr>{body}</table>{img}</main></body></html>
 """
@@ -287,8 +344,10 @@ def run_freeze_check(
         "control_name": control.name if control is not None else None,
         "seed": seed,
         "n_boot": n_boot,
-        "rules": {"min_move_m": MIN_MOVE_M, "yes": YES, "no": NO, "margin": MARGIN},
+        "rules": {"min_move_m": MIN_MOVE_M, "yes": YES, "no": NO, "margin": MARGIN, "k_yes": K_YES, "gain": GAIN},
         "verdict": verdict(summary["frozen_wins"], control_summary["frozen_wins"] if control_summary else None),
+        "stops_short": stops_short_verdict(summary["k_star"], summary["gain_at_k_star"],
+                                           control_summary["k_star"] if control_summary else None),
         "model": summary,
         "control": control_summary,
         "heatmap": (out_dir / "heatmaps" / "moving_frozen.png").is_file(),

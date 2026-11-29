@@ -11,7 +11,14 @@ from typer.testing import CliRunner
 
 from interpretableintelligence.cli import app
 from interpretableintelligence.worldmodel.action_effects import Trajectory
-from interpretableintelligence.worldmodel.freeze_check import measure, reset_weights, run_freeze_check, summarize, verdict
+from interpretableintelligence.worldmodel.freeze_check import (
+    measure,
+    reset_weights,
+    run_freeze_check,
+    stops_short_verdict,
+    summarize,
+    verdict,
+)
 
 from test_action_effects import _clips_with_states, _scene
 
@@ -68,6 +75,12 @@ def test_frozen_model_is_yes_and_a_good_model_is_no():
     assert verdict(sliver["frozen_wins"], sliver["frozen_wins"]) == "unclear"  # no better than its control
     assert verdict(sliver["frozen_wins"], None) == "unclear"  # no control, no yes
     assert verdict(good["frozen_wins"], sliver["frozen_wins"]) == "no"
+    # Moving a tenth of the way, exactly along the real change: k* = 10, and scaling removes all the error.
+    assert abs(sliver["k_star"]["value"] - 10.0) < 1e-3 and abs(sliver["gain_at_k_star"]["value"] - 1.0) < 1e-6
+    assert abs(good["k_star"]["value"] - 1.0) < 1e-6
+    assert stops_short_verdict(sliver["k_star"], sliver["gain_at_k_star"], good["k_star"]) == "yes"
+    assert stops_short_verdict(sliver["k_star"], sliver["gain_at_k_star"], sliver["k_star"]) == "unclear"  # control as high
+    assert stops_short_verdict(good["k_star"], good["gain_at_k_star"], None) == "no"
 
 
 def test_verdict_rule_edges():
