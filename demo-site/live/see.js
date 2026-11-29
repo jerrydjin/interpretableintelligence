@@ -897,8 +897,14 @@ async function toggle(id) {
   }
   if (ui.off.has(id)) ui.off.delete(id);
   else ui.off.add(id);
+  refreshMarks();
   await runOff();
-  render();
+  refreshWhy();
+}
+
+// The stacks and the button show the change straight away, before the model answers.
+function refreshMarks() {
+  for (const node of document.querySelectorAll("[data-testid=why-features] .wstack")) node.classList.toggle("off", ui.off.has(Number(node.dataset.feature)));
 }
 
 async function setAll(on) {
@@ -906,8 +912,9 @@ async function setAll(on) {
   ui.boost = ui.boostControl = null;
   cancelCurve();
   ui.off = on ? new Set() : new Set(reasons().map((r) => r.id));
+  refreshMarks();
   await runOff();
-  render();
+  refreshWhy();
 }
 
 // Switch the chosen features off, and as many random features that also fire here (not among
@@ -1544,66 +1551,86 @@ async function openExample(pic, id) {
 
 // A word it already sees most: the features that make it see that, to switch off.
 function whyView(word) {
-  const seen = ui.state.seen;
-  // A switch's name is the word turning it up makes the model say on other pictures. Beside a
+  // A feature's name is the word turning it up makes the model say on other pictures. Beside a
   // picture it is named only when that word is among what it might call this picture, so a
-  // "camera" switch on a teddy bear's eye does not read as a camera in the picture.
+  // "camera" feature on a teddy bear's eye does not read as a camera in the picture.
   const list = reasons();
-  const top = list[0]?.score || 1; // bars against the first, as in the list of what lights up
-  const allOff = list.length && list.every((r) => ui.off.has(r.id));
-  const waiting = !ui.live && ui.off.size && !ui.result;
   return [
-    el("p", { class: "muted" }, list.length ? `These features push it most towards “${word}”. Turn them off and watch it change its mind.` : `No feature on this picture stands out as the reason.`),
+    el("p", { class: "muted" }, list.length ? "Tap a feature to switch it off, and watch what it sees change." : `No feature on this picture stands out as the reason.`),
     resultCard(),
-    ui.result ? null : wordList(seen, null, { pick: false }),
-    el(
-      "div",
-      { class: "flist" },
-      list.map((r) => {
-        const off = ui.off.has(r.id);
-        return el(
+    list.length
+      ? el(
           "div",
-          {
-            class: `frow why${off ? " off" : ""}`,
-            "data-feature": r.id,
-            onmouseenter: () => {
-              ui.hover = r.id;
-              drawHeat();
-            },
-            onmouseleave: () => {
-              ui.hover = null;
-              drawHeat();
-            },
-          },
-          el(
-            "button",
-            { class: "switch", type: "button", role: "switch", "aria-checked": off ? "false" : "true", "aria-label": `${fname(r.id)} ${off ? "off" : "on"}`, onclick: () => toggle(r.id) },
-            el("span", {}),
-          ),
-          el(
-            "button",
-            { class: "fname-btn lit-mid", type: "button", onclick: () => openFeature(r.id) },
-            nameCell(r.id),
-            el("span", { class: "fbar" }, el("span", { style: `width:${Math.max(4, Math.round((r.score / top) * 100))}%` })),
-          ),
-          previewsOf(r.id),
-        );
-      }),
-    ),
+          { class: "wstacks", "data-testid": "why-features" },
+          list.map((r) => {
+            const off = ui.off.has(r.id);
+            return el(
+              "div",
+              {
+                class: `wstack${off ? " off" : ""}`,
+                "data-feature": r.id,
+                onmouseenter: () => {
+                  ui.hover = r.id;
+                  drawHeat();
+                },
+                onmouseleave: () => {
+                  ui.hover = null;
+                  drawHeat();
+                },
+              },
+              el(
+                "button",
+                { class: "wtoggle", type: "button", role: "switch", "aria-checked": off ? "false" : "true", "aria-label": `${fname(r.id)} ${off ? "off" : "on"}`, onclick: () => toggle(r.id) },
+                el("span", { class: "face" }, previewsOf(r.id)),
+                nameCell(r.id),
+              ),
+              el("button", { class: "wmore", type: "button", title: "More about this feature", "aria-label": `More about ${fname(r.id)}`, onclick: () => openFeature(r.id) }, "→"),
+            );
+          }),
+        )
+      : null,
     list.length
       ? el(
           "p",
           { class: "row-actions" },
-          el("button", { class: "pill-btn", type: "button", "data-testid": "all-off", onclick: () => setAll(allOff) }, allOff ? "Turn them back on" : `Turn all ${list.length} off`),
+          el("button", { class: "pill-btn", type: "button", "data-testid": "all-off", onclick: () => setAll(allOffNow()) }, allOffLabel()),
           el("button", { class: "pill-btn", type: "button", onclick: copyLink }, "Copy a link to this"),
         )
       : null,
-    waiting ? el("p", { class: "muted small" }, "Turning them off as soon as the model is ready.") : null,
   ];
 }
 
+const allOffNow = () => {
+  const list = reasons();
+  return list.length > 0 && list.every((r) => ui.off.has(r.id));
+};
+const allOffLabel = () => (allOffNow() ? "Turn them back on" : `Turn all ${reasons().length} off`);
+
+// After a feature goes off or on: only what changed moves (the stacks fade, the words glide), so
+// the screen never jumps.
+function refreshWhy() {
+  const box = document.querySelector("[data-testid=why-features]");
+  if (!box || ui.view !== "word" || ui.toward || ui.feature != null) return render();
+  for (const node of box.querySelectorAll(".wstack")) {
+    const off = ui.off.has(Number(node.dataset.feature));
+    node.classList.toggle("off", off);
+    const b = node.querySelector(".wtoggle");
+    b.setAttribute("aria-checked", off ? "false" : "true");
+  }
+  const all = document.querySelector("[data-testid=all-off]");
+  if (all) all.textContent = allOffLabel();
+  document.querySelector('.answer[data-testid="result"]')?.replaceWith(resultCard());
+  drawHeat();
+  syncAddress();
+}
+
 function resultCard() {
-  if (!ui.result) return null;
+  if (!ui.result) {
+    const box = el("div", { class: "answer", "data-testid": "result" });
+    box.append(dropCard({ word: engine.vocab[ui.word], states: { as: listOf(ui.state.seen, ui.word) }, tokens: [], stage: $("stage"), kind: null, from: document.querySelector('.answer[data-testid="result"]') }));
+    if (!ui.live && ui.off.size) box.append(el("p", { class: "atop" }, "Switching them off as soon as the model is ready."));
+    return box;
+  }
   const n = ui.off.size;
   const control = ui.control;
   const sw = (k, random = "") => `${k} ${random}feature${k === 1 ? "" : "s"} off`;
