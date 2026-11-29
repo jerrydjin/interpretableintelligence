@@ -780,3 +780,24 @@ def test_cli_action_buttons_tiny(tmp_path):
     assert data["verdict"] in {"buttons_show", "too_small", "all_alike", "insufficient_data"}
     assert 0 <= data["different"]["value"] <= 1
     assert (out / "sae" / "weights.safetensors").is_file()
+
+
+def test_cli_export_world_tiny(tmp_path):
+    clips = _clips_with_states(tmp_path, n=6)
+    check = tmp_path / "ab"
+    args = ["action-buttons", "--clips", str(clips), "--out", str(check), "--tiny", "--latents", "32", "--k", "4",
+            "--steps", "30", "--stride", "2", "--bootstrap", "10"]
+    assert CliRunner().invoke(app, args).exit_code == 0
+    out = tmp_path / "pack"
+    args = ["export-world", "--clips", str(clips), "--sae", str(check / "sae"), "--out", str(out), "--tiny",
+            "--tab-from", "4", "--tab-clips", "2", "--gallery-clips", "3"]
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    pack = json.loads((out / "pack.json").read_text())
+    assert pack["format"] == "ii-world-pack" and len(pack["clips"]) == 2
+    frames = json.loads((out / pack["clips"][0]["file"]).read_text())["frames"]
+    assert frames and set(frames[0]["buttons"]) == {b["id"] for b in pack["buttons"]}
+    assert (out / frames[0]["img"]).read_bytes()[:2] == b"\xff\xd8"
+    for item in frames[0]["lit"]:
+        assert len(item["map"]) == 64 and max(item["map"]) <= 255
+        assert all((out / c["src"]).is_file() for c in pack["features"][str(item["id"])]["crops"])

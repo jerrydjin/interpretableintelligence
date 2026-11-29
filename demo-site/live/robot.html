@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf9f5">
+  <title>Robot world model · ii</title>
+  <meta name="description" content="V-JEPA 2-AC, a robot world model, guesses what a robot camera will see next. See which of its features light up on a robot clip, then tell the arm to move and see where its guess changes.">
+  <link rel="preload" href="../static/fonts/geist-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="../static/fonts/newsreader.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="../static/site.css">
+  <link rel="stylesheet" href="live.css">
+  <link rel="icon" href="../favicon.ico">
+</head>
+<body class="see robot">
+  <header class="bar">
+    <a class="mark" href="/" aria-label="interpretable intelligence home">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><path d="M4 7.5 7.5 5.5 11 7.5 7.5 9.5Z" fill="#e8582a"/><path d="M4 7.5 7.5 9.5V20L4 18Z" fill="#c8400f"/><path d="M11 7.5 7.5 9.5V20L11 18Z" fill="#e04a14"/><path d="M11 3 14.5 1 18 3 14.5 5Z" fill="#141413"/><path d="M11 3 14.5 5V20L11 18Z" fill="#141413"/><path d="M18 3 14.5 5V20L18 18Z" fill="#45423b"/></svg>
+      <span>interpretable intelligence</span>
+    </a>
+    <nav class="site-nav" aria-label="Site sections"><a href="/explore/">Explore</a><a href="/live/" aria-current="page">Playground</a><a href="/start/">Your model</a><a href="/blog/">Research</a><a href="https://github.com/jerrydjin/interpretableintelligence">GitHub</a></nav>
+  </header>
+
+  <main>
+    <section class="intro">
+      <nav class="pg-tabs" aria-label="Playground"><a href="./">Pictures</a><a href="robot.html" aria-current="page">Robot</a></nav>
+      <h1>Playground</h1>
+      <p class="lede">A robot world model guesses what its camera will see next. See which of its features light up, then tell the arm to move and see what changes.</p>
+    </section>
+
+    <section class="loader" id="loader" aria-live="polite">
+      <p id="loader-text">Loading the robot clips.</p>
+    </section>
+
+    <section class="work" id="work" hidden>
+      <div class="stage-col">
+        <div class="stage wide" id="stage">
+          <img id="photo" alt="A frame from a robot camera">
+          <canvas id="heat" aria-hidden="true"></canvas>
+          <details class="credit-tag"><summary aria-label="Clip credit">Credit</summary><span id="credit"></span></details>
+        </div>
+        <div class="stage-key" id="stage-key"></div>
+        <div class="scrub">
+          <input type="range" id="time" min="0" max="0" value="0" aria-label="Moment in the clip">
+          <span class="muted small" id="time-label"></span>
+        </div>
+        <p class="task" id="task"></p>
+        <div class="tray">
+          <div class="thumbs wide" id="thumbs" aria-label="Robot clips"></div>
+        </div>
+      </div>
+
+      <div class="panel" id="panel">
+        <div id="panel-body"></div>
+      </div>
+    </section>
+
+    <section class="how" id="how">
+      <details class="fine about"><summary>How this works</summary><p><a href="https://github.com/facebookresearch/vjepa2">V-JEPA 2-AC</a> is Meta&rsquo;s world model for robot arms. From one camera frame, the arm&rsquo;s position and an action, it predicts the next moment, a quarter of a second later, as patches of numbers rather than a picture. The <span id="n-features">4,096</span> features come from a sparse autoencoder on its predictor&rsquo;s last block; each is shown by crops of the DROID frames where it fires most. Everything here was worked out ahead of time on a GPU, so nothing runs in your browser. A move is 7.5&nbsp;cm along one axis. In our check on 182 held-out frames, the direction of a move could be read back from the features only 28% of the time (chance is 12.5%). Exploration, not a verified finding.</p></details>
+    </section>
+  </main>
+
+  <script type="module" src="robot.js"></script>
+</body>
+</html>
