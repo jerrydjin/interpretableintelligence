@@ -1339,6 +1339,76 @@ def gripper_trace_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("action-circuit")
+def action_circuit_cmd(
+    out: Annotated[Path, typer.Option("--out", help="Directory for action_circuit.json.")],
+    model: Annotated[str, typer.Option("--model", help="jepa-wms hub name of a Push-T model with a DINO-WM predictor.")] = "dino_wm_pusht",
+    code_dir: Annotated[Path | None, typer.Option("--code-dir", help="Checkout of github.com/facebookresearch/jepa-wms. Not needed with --tiny.")] = None,
+    tiny: Annotated[str | None, typer.Option("--tiny", help="CPU stand-in: 'planted' (positive control) or 'diffuse'.")] = None,
+    episodes: Annotated[int, typer.Option("--episodes", min=4, help="Scripted Push-T episodes to simulate.")] = 300,
+    steps: Annotated[int, typer.Option("--steps", min=3, help="Model steps per episode (5 simulator steps each).")] = 10,
+    width: Annotated[int, typer.Option("--width", min=8, help="Transcoder latents per MLP.")] = 4096,
+    k: Annotated[int, typer.Option("--k", min=1, help="Active transcoder latents per token (TopK).")] = 32,
+    tc_steps: Annotated[int, typer.Option("--tc-steps", min=1, help="Transcoder training steps per layer.")] = 4000,
+    max_tokens: Annotated[int, typer.Option("--max-tokens", min=1000, help="Tokens per layer to train transcoders on.")] = 400_000,
+    random_sets: Annotated[int, typer.Option("--random-sets", min=1, help="Random node sets of the same size (the control).")] = 30,
+    batch: Annotated[int, typer.Option("--batch", min=1, help="Transitions per forward pass.")] = 8,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for episodes, folds, transcoders, random sets and bootstrap.")] = 0,
+) -> None:
+    """Is a world model's action effect carried by a small circuit in its predictor? (Offline.)
+
+    Simulates Push-T, reads where the block ends up from the predicted latent, trains transcoders on the
+    predictor's MLPs and picks the 20 heads or latents that carry the most of the action's effect on one
+    half of the episodes, then patches them on the other half against random sets and an untrained
+    predictor. The verdict rule is fixed in the code (`worldmodel/action_circuit.py`).
+    """
+    import copy as _copy
+
+    from interpretableintelligence.device import pick_device
+    from interpretableintelligence.worldmodel import action_circuit as ac
+
+    try:
+        if tiny:
+            if tiny not in ("planted", "diffuse"):
+                raise ValueError("--tiny is 'planted' or 'diffuse'")
+            pred, data, upred, udata = ac.tiny_setup(tiny, seed=seed)
+            device, info = "cpu", {"model": f"tiny-{tiny}"}
+        else:
+            from interpretableintelligence.worldmodel import pusht_circuit as pc
+
+            if code_dir is None:
+                raise ValueError("--code-dir is required: a checkout of github.com/facebookresearch/jepa-wms")
+            device = pick_device()
+            typer.echo(f"simulating {episodes} Push-T episodes")
+            ep = pc.generate_episodes(code_dir, n_episodes=episodes, steps=steps, seed=seed)
+            typer.echo(f"loading {model}")
+            wm = pc.load_pusht_model(model, code_dir=code_dir, device=device)
+            data, extra = pc.build_data(wm, ep, device=device)
+            diff = pc.check_forward(wm, data, device=device)
+            if diff > 1e-3:
+                raise RuntimeError(f"written-out forward pass differs from the predictor's by {diff:.2e}")
+            pred = wm.model.predictor
+            upred = ac.reset_weights(_copy.deepcopy(pred), seed=seed + 100)
+            udata = data
+            info = {"model": model, "repo": "https://github.com/facebookresearch/jepa-wms", "forward_check": diff, **extra}
+        result = ac.run_action_circuit(pred, data, upred, udata, out, width=width, k_tc=k, tc_steps=tc_steps,
+                                       max_tokens=max_tokens, n_rand=random_sets, batch=batch, seed=seed, device=device,
+                                       info=info, log=typer.echo)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    t, r = result["trained"], result["untrained"]
+    typer.echo(f"verdict: {result['verdict']} ({result['why']})")
+    g = result["gate0"]
+    typer.echo(f"  gate 0: probe R2 {g['probe_r2']:.3f}, predicted vs true effect r {g['effect_corr']:.3f} on {g['moving']} moving steps")
+    if "top" in t:
+        typer.echo(f"  trained   top {ac.K}: {t['top']['recovery']:.3f} [{t['top']['lo']:.3f}, {t['top']['hi']:.3f}]  random p95 {t['random']['p95']:.3f}")
+        typer.echo(f"  curve: {t['curve']}")
+    if "top" in r:
+        typer.echo(f"  untrained top {ac.K}: {r['top']['recovery']:.3f} [{r['top']['lo']:.3f}, {r['top']['hi']:.3f}]  random p95 {r['random']['p95']:.3f}")
+    typer.echo(f"wrote {out}")
+
+
 @app.command("gripper-circuit")
 def gripper_circuit_cmd(
     clips: Annotated[
