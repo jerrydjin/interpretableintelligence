@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#faf9f5">
   <title>interpretable intelligence</title>
-  <meta name="description" content="Find the switch inside a vision model that makes it see a word, and check it against a random switch.">
+  <meta name="description" content="Find the feature inside a vision model that makes it see a word, and check it against a random feature.">
   <link rel="stylesheet" href="/static/site.css">
   <link rel="icon" href="/favicon.ico">
 </head>
@@ -17,13 +17,13 @@
   <main class="prose prose-wide">
     <section class="hero hero-split">
       <div>
-        <h1>Find the switch inside a model.</h1>
-        <p class="lede">One of 6,144 switches inside a vision model makes it see “umbrella” in a robot's workspace. Random switches do not. Try it on your own picture and word.</p>
-        <p class="actions"><a class="button" href="/live/" data-testid="cta">Find a switch</a></p>
+        <h1>Find the feature inside a model.</h1>
+        <p class="lede">One of 6,144 features inside a vision model makes it see “umbrella” in a robot's workspace. Random features do not. Try it on your own picture and word.</p>
+        <p class="actions"><a class="button" href="/live/" data-testid="cta">Look inside</a></p>
       </div>
       <figure class="stage">
-        <a href="/live/" data-testid="hero-picture"><img src="/live/packs/clip-b16-words/samples/06-droid-083.jpg" alt="A robot arm at a table, from the playground" class="stage-picture"></a>
-        <figcaption class="hero-flip" data-testid="hero-flip"><span class="hero-q">Chance it calls this “umbrella”</span><span class="hero-col"><span>Switch off</span><b>&lt;0.1%</b></span><span class="hero-col on"><span>Switch on</span><b>99%</b></span><span class="hero-col"><span>Random switch</span><b>&lt;0.1%</b></span></figcaption>
+        <a href="/live/#p=06-droid-083&amp;w=umbrella" data-testid="hero-picture"><img src="/live/packs/clip-b16-words/samples/06-droid-083.jpg" alt="A robot arm at a table, from the playground" class="stage-picture"></a>
+        <figcaption class="hero-flip" data-testid="hero-flip"><span class="hero-q">Chance it calls this “umbrella”</span><span class="hero-col"><span>Feature off</span><b>&lt;0.1%</b></span><span class="hero-col on"><span>Feature on</span><b>99%</b></span><span class="hero-col"><span>Random feature</span><b>&lt;0.1%</b></span></figcaption>
       </figure>
     </section>
     </main>

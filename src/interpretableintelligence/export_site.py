@@ -205,23 +205,23 @@ def _write_home(path: Path, summary: dict, run: dict) -> None:
     word = escape(flip["word"])
     cols = "".join(
         f'<span class="hero-col{" on" if kind == "after" else ""}"><span>{label}</span><b>{escape(_pct(flip[kind]))}</b></span>'
-        for kind, label in (("before", "Switch off"), ("after", "Switch on"), ("control", "Random switch"))
+        for kind, label in (("before", "Feature off"), ("after", "Feature on"), ("control", "Random feature"))
     )
     body = f"""
     <section class="hero hero-split">
       <div>
-        <h1>Find the switch inside a model.</h1>
-        <p class="lede">One of {flip["n_features"]:,} switches inside a vision model makes it see “{word}” in a robot's workspace. Random switches do not. Try it on your own picture and word.</p>
-        <p class="actions"><a class="button" href="/live/" data-testid="cta">Find a switch</a></p>
+        <h1>Find the feature inside a model.</h1>
+        <p class="lede">One of {flip["n_features"]:,} features inside a vision model makes it see “{word}” in a robot's workspace. Random features do not. Try it on your own picture and word.</p>
+        <p class="actions"><a class="button" href="/live/" data-testid="cta">Look inside</a></p>
       </div>
       <figure class="stage">
-        <a href="/live/" data-testid="hero-picture"><img src="{picture}" alt="A robot arm at a table, from the playground" class="stage-picture"></a>
+        <a href="/live/#p={HERO_SAMPLE}&amp;w={word}" data-testid="hero-picture"><img src="{picture}" alt="A robot arm at a table, from the playground" class="stage-picture"></a>
         <figcaption class="hero-flip" data-testid="hero-flip"><span class="hero-q">Chance it calls this “{word}”</span>{cols}</figcaption>
       </figure>
     </section>
     """
     path.write_text(
-        _page("interpretable intelligence", "", body, "Find the switch inside a vision model that makes it see a word, and check it against a random switch.", wide=True),
+        _page("interpretable intelligence", "", body, "Find the feature inside a vision model that makes it see a word, and check it against a random feature.", wide=True),
         encoding="utf-8",
     )
 
