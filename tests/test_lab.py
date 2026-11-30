@@ -198,6 +198,109 @@ def test_routes(lab):
     assert gone.status_code == 404
 
 
+def test_find_class_ranks_by_the_first_order_effect_on_the_class(lab):
+    """A found neuron's score is d log p(class) / d(scale on that neuron) at 1, checked by finite differences."""
+    image_id = lab.read(_rgb(3))["image_id"]
+    out = lab.find_class(image_id, "do")  # prefix of "dog"
+    assert out["query"]["class"] == "dog" and out["neurons"]
+    scores = [n["score"] for n in out["neurons"]]
+    assert scores == sorted(scores, reverse=True) and all(s > 0 for s in scores)
+    entry = lab._entry(image_id)
+    c = LABELS.index("dog")
+    for n in out["neurons"][:3]:
+        b = n["block"] - 1
+        width = lab.info()["blocks"][b]["neurons"]
+        mult = torch.ones(2, width)
+        eps = 1e-2
+        mult[0, n["id"]] = 1 + eps
+        mult[1, n["id"]] = 1 - eps
+        probs = lab._forward(entry.pixels.expand(2, -1, -1, -1), edit=(b, mult)).double()
+        slope = float((probs[0, c].log() - probs[1, c].log()) / (2 * eps))
+        assert slope == pytest.approx(n["score"], rel=0.05, abs=1e-4)
+        assert len(n["map"]) == n["grid"]["h"] * n["grid"]["w"]
+    with pytest.raises(LabError, match="no class"):
+        lab.find_class(image_id, "zebra")
+
+
+def test_find_region_prefers_neurons_that_fire_inside_the_box(lab):
+    image_id = lab.read(_rgb(4))["image_id"]
+    box = [0.0, 0.0, 0.5, 0.5]
+    out = lab.find_region(image_id, box)
+    assert out["query"]["box"] == box and out["neurons"]
+    top = out["neurons"][0]
+    grid = top["grid"]
+    values = np.asarray(top["map"]).reshape(grid["h"], grid["w"])
+    inside = values[: grid["h"] // 2, : grid["w"] // 2]
+    outside = np.concatenate([values[grid["h"] // 2 :].ravel(), values[: grid["h"] // 2, grid["w"] // 2 :].ravel()])
+    assert inside.mean() > outside.mean()
+    for bad in ([0, 0, 1, 1], [0.2, 0.2], "box"):
+        with pytest.raises(LabError):
+            lab.find_region(image_id, bad)
+
+
+def test_neuron_card_shows_the_gallery_pictures_it_fires_on_most(lab, tmp_path):
+    from PIL import Image
+
+    folder = tmp_path / "pics"
+    (folder / "sub").mkdir(parents=True)
+    for i in range(5):
+        rgb = np.random.default_rng(100 + i).integers(0, 256, (SIZE + 8 * i, SIZE, 3), dtype=np.uint8)
+        Image.fromarray(rgb).save(folder / ("sub" if i % 2 else "") / f"p{i}.png")
+    (folder / "notes.txt").write_text("not a picture")
+    (folder / "broken.jpg").write_bytes(b"nope")
+    before = len(lab.gallery)
+    assert lab.index_folder(folder) == 5
+    assert lab.index_folder(folder) == 0  # the same pictures are not added twice
+    assert len(lab.gallery) == before + 5
+    with pytest.raises(LabLoadError):
+        lab.index_folder(tmp_path / "missing")
+
+    image_id = lab.read(_rgb(5))["image_id"]
+    card = lab.neuron(image_id, 2, 7)
+    assert card["block"] == 2 and card["id"] == 7 and len(card["pushes"]) == 3
+    peaks = [t["peak"] for t in card["top"]]
+    assert peaks == sorted(peaks, reverse=True) and len(peaks) == min(6, len(lab.gallery))
+    assert peaks[0] == pytest.approx(max(float(p[1, 7]) for p in lab._peaks), rel=1e-3)
+    assert lab.gallery_jpeg(card["top"][0]["index"])[:2] == b"\xff\xd8"
+    with pytest.raises(LabError):
+        lab.gallery_jpeg(len(lab.gallery))
+    with pytest.raises(LabError):
+        lab.neuron(image_id, 2, 64)
+
+
+def test_ii_lab_images_flag_indexes_a_folder(tiny, tmp_path, monkeypatch):
+    from PIL import Image
+
+    import uvicorn
+
+    folder = tmp_path / "pics"
+    folder.mkdir()
+    Image.fromarray(np.zeros((SIZE, SIZE, 3), dtype=np.uint8)).save(folder / "a.png")
+    seen = {}
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(app=app, **kw))
+    result = CliRunner().invoke(app, ["lab", "--model", str(tiny), "--no-open", "--images", str(folder), "--port", "8799"])
+    assert result.exit_code == 0, result.output
+    assert seen["port"] == 8799
+    client = TestClient(seen["app"])
+    assert client.get("/lab/v1/model").json()["gallery"] >= 1
+
+
+def test_find_and_neuron_routes(lab):
+    client = TestClient(create_app(lab))
+    image_id = client.post("/lab/v1/read", content=_rgb(6), headers=OCTET).json()["image_id"]
+    found = client.post("/lab/v1/find", json={"image_id": image_id, "label": "cat"}).json()
+    assert found["query"]["class"] == "cat"
+    boxed = client.post("/lab/v1/find", json={"image_id": image_id, "box": [0.5, 0.5, 1.0, 1.0]}).json()
+    assert boxed["neurons"]
+    both = client.post("/lab/v1/find", json={"image_id": image_id, "label": "cat", "box": [0, 0, 1, 1]})
+    assert both.status_code == 400
+    card = client.post("/lab/v1/neuron", json={"image_id": image_id, "block": 1, "neuron": 3}).json()
+    assert card["id"] == 3 and card["top"]
+    jpg = client.get(f"/lab/v1/gallery/{card['top'][0]['index']}.jpg")
+    assert jpg.status_code == 200 and jpg.headers["content-type"] == "image/jpeg"
+    assert client.get("/lab/v1/gallery/99999.jpg").status_code == 400
+
+
 def test_samples_ship_with_credits():
     import json
 
@@ -256,6 +359,31 @@ def _bench_in_browser(lab: LabModel, shots: Path | None = None) -> dict:
             if shots:
                 page.screenshot(path=str(shots / f"{name}-up.png"), full_page=True)
             out[f"{name}-up"] = page.inner_text("#verdict")
+            assert page.locator("#card:not([hidden]) .shots canvas").count() >= 1
+            page.fill("#find-q", "dog")
+            page.press("#find-q", "Enter")
+            page.wait_for_function("() => document.querySelector('#neuron-title').textContent.startsWith('Push toward dog')")
+            found = page.locator(".ntile:not(.typed)")
+            assert found.count() >= 1 and found.first.inner_text().startswith("b")
+            found.first.click()
+            page.wait_for_function("() => document.querySelector('#card-title').textContent === 'Block ' + document.querySelector('.ntile').dataset.block + ' · #' + document.querySelector('.ntile').dataset.id")
+            if shots:
+                page.wait_for_timeout(900)
+                page.screenshot(path=str(shots / f"{name}-find.png"), full_page=True)
+            page.fill("#find-q", "b2 5")
+            page.press("#find-q", "Enter")
+            page.wait_for_function("() => document.querySelector('#card-title').textContent === 'Block 2 · #5'")
+            stage = page.locator("#stage").bounding_box()
+            page.mouse.move(stage["x"] + 4, stage["y"] + 4)
+            page.mouse.down()
+            page.mouse.move(stage["x"] + stage["width"] / 2, stage["y"] + stage["height"] / 2, steps=5)
+            page.mouse.up()
+            page.wait_for_function("() => document.querySelector('#neuron-title').textContent.startsWith('Fire in your box')")
+            page.click(".clear")
+            page.wait_for_function("() => document.querySelector('#neuron-title').textContent === 'Neurons'")
+            page.fill("#find-q", "zebra")
+            page.press("#find-q", "Enter")
+            page.wait_for_selector("#find-hint.err")
             page.locator(".blocks button").first.click()
             page.wait_for_selector("#nudge:not([hidden])")
             assert errors == []

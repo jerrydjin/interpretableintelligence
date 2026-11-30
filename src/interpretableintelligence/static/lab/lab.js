@@ -14,6 +14,7 @@ const api = async (path, body, type = "application/json") => {
 const ui = {
   info: null, imageId: null, before: [], square: null, credit: "",
   block: 1, tiles: [], picked: [], verb: "off", value: 4, result: null, hover: null, run: 0, timer: 0,
+  found: null, query: null, card: null,
 };
 
 // ------------------------------------------------------------------ boot
@@ -28,6 +29,8 @@ async function boot() {
   buildBlocks();
   wireVerbs();
   wireDrop();
+  wireFind();
+  wireBox();
   const samples = await fetch("/static/lab/samples/samples.json").then((r) => r.json()).catch(() => []);
   buildThumbs(samples);
   if (samples.length) await pickSample(samples[0]);
@@ -89,11 +92,15 @@ async function usePicture(img) {
     ui.imageId = read.image_id;
     ui.before = read.answer;
     ui.result = null;
+    ui.found = null;
+    if (ui.query?.label) await find(ui.query, false); // a class search follows you to the next picture
+    else ui.query = null;
     await loadBlock();
+    if (ui.card) await openCard(ui.card.block, ui.card.id);
     if (!ui.started) {
       ui.started = true; // open on a result: the neuron that picks out the most of the first picture, switched off
       const first = ui.tiles.find((t) => t.top);
-      if (first) { ui.picked = [first.id]; renderTiles(); }
+      if (first) { ui.picked = [first.id]; renderTiles(); await openCard(ui.block, first.id); }
     }
   });
   schedule(0);
@@ -136,9 +143,8 @@ function drawHeat() {
   c.width = c.height = px;
   const ctx = c.getContext("2d");
   let grid = null, values = null;
-  if (ui.hover !== null) {
-    const t = ui.tiles.find((n) => n.id === ui.hover);
-    if (t) ({ map: values } = t), (grid = ui.grid);
+  if (ui.hover) {
+    ({ grid, map: values } = ui.hover);
   } else if (ui.result) {
     ({ grid, map: values } = ui.result);
   }
@@ -179,6 +185,7 @@ async function setBlock(block) {
   ui.block = block;
   ui.picked = [];
   ui.result = null;
+  closeCard();
   markBlock();
   await busy(loadBlock);
   schedule(0);
@@ -188,32 +195,56 @@ async function loadBlock() {
   const out = await api("block", { image_id: ui.imageId, block: ui.block, neurons: ui.picked });
   ui.tiles = out.neurons;
   ui.grid = out.grid;
-  const width = ui.info.blocks[ui.block - 1].neurons;
-  $("neuron-hint").textContent = `${ui.tiles.filter((t) => t.top).length} most active here, of ${width.toLocaleString()}`;
   renderTiles();
+}
+
+function tile(n, label, onclick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "ntile";
+  b.dataset.block = n.block ?? ui.block;
+  b.dataset.id = n.id;
+  b.setAttribute("aria-label", `Neuron ${n.id} in block ${b.dataset.block}`);
+  const c = document.createElement("canvas");
+  c.width = c.height = 144;
+  const ctx = c.getContext("2d");
+  ctx.drawImage(ui.square, 0, 0, 144, 144);
+  const grid = n.grid || ui.grid;
+  paintMap(ctx, 144, grid, n.map);
+  const span = document.createElement("span");
+  span.textContent = label;
+  b.append(c, span);
+  b.onclick = onclick;
+  b.onpointerenter = () => { ui.hover = { grid, map: n.map }; drawHeat(); };
+  b.onpointerleave = () => { ui.hover = null; drawHeat(); };
+  return b;
+}
+
+function markPressed() {
+  for (const t of $("neurons").querySelectorAll(".ntile:not(.typed)")) {
+    const on = Number(t.dataset.block) === ui.block && ui.picked.includes(Number(t.dataset.id));
+    t.setAttribute("aria-pressed", String(on));
+  }
 }
 
 function renderTiles() {
   const box = $("neurons");
-  const tiles = ui.tiles.map((n) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "ntile";
-    b.setAttribute("aria-pressed", String(ui.picked.includes(n.id)));
-    b.setAttribute("aria-label", `Neuron ${n.id}`);
-    const c = document.createElement("canvas");
-    c.width = c.height = 144;
-    const ctx = c.getContext("2d");
-    ctx.drawImage(ui.square, 0, 0, 144, 144);
-    paintMap(ctx, 144, ui.grid, n.map);
-    const label = document.createElement("span");
-    label.textContent = `#${n.id}`;
-    b.append(c, label);
-    b.onclick = () => toggle(n.id);
-    b.onpointerenter = () => { ui.hover = n.id; drawHeat(); };
-    b.onpointerleave = () => { ui.hover = null; drawHeat(); };
-    return b;
-  });
+  const title = $("neuron-title");
+  if (ui.found) {
+    title.replaceChildren(document.createTextNode(ui.found.title));
+    const clear = Object.assign(document.createElement("button"), { type: "button", className: "clear", textContent: "×" });
+    clear.setAttribute("aria-label", "Back to the most active neurons");
+    clear.onclick = () => { ui.found = null; ui.query = null; $("find-q").value = ""; renderTiles(); };
+    title.append(clear);
+    $("neuron-hint").textContent = ui.found.hint;
+    box.replaceChildren(...ui.found.neurons.map((n) => tile(n, `b${n.block} #${n.id}`, () => pickFound(n))));
+    markPressed();
+    return;
+  }
+  title.textContent = "Neurons";
+  const width = ui.info.blocks[ui.block - 1].neurons;
+  $("neuron-hint").textContent = `${ui.tiles.filter((t) => t.top).length} most active here, of ${width.toLocaleString()}`;
+  const tiles = ui.tiles.map((n) => tile(n, `#${n.id}`, () => toggle(n.id)));
   const typed = document.createElement("label");
   typed.className = "ntile typed";
   const input = document.createElement("input");
@@ -222,25 +253,170 @@ function renderTiles() {
   input.setAttribute("aria-label", "Neuron number");
   input.onkeydown = async (e) => {
     if (e.key !== "Enter") return;
-    const id = Number.parseInt(input.value, 10);
-    const width = ui.info.blocks[ui.block - 1].neurons;
+    const id = Number.parseInt(input.value.replace("#", ""), 10);
     if (!Number.isInteger(id) || id < 0 || id >= width) { input.value = ""; input.placeholder = `0–${width - 1}`; return; }
-    if (!ui.picked.includes(id)) ui.picked.push(id);
-    await busy(loadBlock);
-    schedule(0);
+    await openNeuron(ui.block, id);
   };
   typed.append(input);
   box.replaceChildren(...tiles, typed);
+  markPressed();
 }
 
 function toggle(id) {
   const at = ui.picked.indexOf(id);
   if (at >= 0) ui.picked.splice(at, 1);
-  else if (ui.picked.length < ui.info.max_neurons) ui.picked.push(id);
-  for (const t of $("neurons").querySelectorAll(".ntile:not(.typed)")) {
-    t.setAttribute("aria-pressed", String(ui.picked.includes(Number(t.getAttribute("aria-label").split(" ")[1]))));
-  }
+  else if (ui.picked.length < ui.info.max_neurons) { ui.picked.push(id); openCard(ui.block, id); }
+  if (!ui.picked.length) closeCard();
+  markPressed();
   schedule();
+}
+
+// Open one neuron wherever it lives: switch to its block, pick it alone, show its card.
+async function openNeuron(block, id) {
+  if (block !== ui.block) {
+    ui.block = block;
+    ui.picked = [];
+    markBlock();
+  }
+  if (!ui.picked.includes(id)) ui.picked.push(id);
+  ui.result = null;
+  await busy(async () => { await loadBlock(); await openCard(block, id); });
+  schedule(0);
+}
+
+function pickFound(n) {
+  if (n.block === ui.block && ui.picked.includes(n.id)) return toggle(n.id);
+  if (n.block !== ui.block) ui.picked = [];
+  return openNeuron(n.block, n.id);
+}
+
+// ------------------------------------------------------------------ find
+
+function wireFind() {
+  $("labels").replaceChildren(...[...new Set(ui.info.labels.flatMap((l) => l.split(",").map((a) => a.trim())))].map((v) => Object.assign(document.createElement("option"), { value: v })));
+  $("find").onsubmit = async (e) => {
+    e.preventDefault();
+    const q = $("find-q").value.trim();
+    if (!q) return;
+    const id = q.match(/^(?:b(?:lock)?\s*(\d+)\s*[\s#:/.,-]\s*)?#?(\d+)$/i);
+    if (id) {
+      const block = id[1] ? Number(id[1]) : ui.block;
+      const n = Number(id[2]);
+      const info = ui.info.blocks[block - 1];
+      if (!info) return say(`blocks run 1 to ${ui.info.blocks.length}`);
+      if (n >= info.neurons) return say(`block ${block} has neurons 0 to ${info.neurons - 1}`);
+      say();
+      return openNeuron(block, n);
+    }
+    await find({ label: q });
+  };
+}
+
+function say(text) {
+  const hint = $("find-hint");
+  hint.classList.toggle("err", Boolean(text));
+  if (text) hint.textContent = text;
+  else hint.innerHTML = "or drag a box on the picture · open one with <kbd>b6 402</kbd>";
+}
+
+async function find(query, show = true) {
+  ui.query = query;
+  const run = async () => {
+    try {
+      const out = await api("find", { image_id: ui.imageId, ...query });
+      say();
+      if (out.query.class) {
+        const name = out.query.class.split(",")[0];
+        ui.found = { title: `Push toward ${name}`, hint: `${pct(out.p)} now · all blocks`, neurons: out.neurons };
+      } else {
+        ui.found = { title: "Fire in your box", hint: "more than elsewhere · all blocks", neurons: out.neurons };
+      }
+    } catch (err) {
+      ui.found = null;
+      ui.query = null;
+      say(err.message);
+    }
+    renderTiles();
+  };
+  if (show) await busy(run);
+  else await run();
+}
+
+function wireBox() {
+  const stage = $("stage");
+  const box = $("box");
+  let start = null;
+  const at = (e) => {
+    const r = stage.getBoundingClientRect();
+    return [Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))];
+  };
+  const draw = (a, b) => {
+    box.hidden = false;
+    box.style.left = `${Math.min(a[0], b[0]) * 100}%`;
+    box.style.top = `${Math.min(a[1], b[1]) * 100}%`;
+    box.style.width = `${Math.abs(a[0] - b[0]) * 100}%`;
+    box.style.height = `${Math.abs(a[1] - b[1]) * 100}%`;
+  };
+  stage.onpointerdown = (e) => {
+    if (!ui.imageId || e.button !== 0) return;
+    start = at(e);
+    stage.setPointerCapture(e.pointerId);
+    draw(start, start);
+  };
+  stage.onpointermove = (e) => { if (start) draw(start, at(e)); };
+  stage.onpointerup = async (e) => {
+    if (!start) return;
+    const end = at(e);
+    const a = start;
+    start = null;
+    if (Math.abs(a[0] - end[0]) < 0.04 || Math.abs(a[1] - end[1]) < 0.04) { box.hidden = true; return; }
+    $("find-q").value = "";
+    await find({ box: [Math.min(a[0], end[0]), Math.min(a[1], end[1]), Math.max(a[0], end[0]), Math.max(a[1], end[1])] });
+    setTimeout(() => { box.hidden = true; }, 900);
+  };
+  stage.onpointercancel = () => { start = null; box.hidden = true; };
+}
+
+// ------------------------------------------------------------------ neuron card
+
+async function openCard(block, id) {
+  ui.card = { block, id };
+  const out = await api("neuron", { image_id: ui.imageId, block, neuron: id });
+  if (ui.card?.block !== block || ui.card?.id !== id) return;
+  $("card").hidden = false;
+  $("card-title").textContent = `Block ${block} · #${id}`;
+  const shots = out.top.map((t) => {
+    const a = document.createElement(t.url ? "a" : "span");
+    if (t.url) Object.assign(a, { href: t.url, target: "_blank", rel: "noopener" });
+    a.title = t.credit || t.name || "";
+    const c = document.createElement("canvas");
+    c.width = c.height = 160;
+    a.append(c);
+    const img = new Image();
+    img.src = `/lab/v1/gallery/${t.index}.jpg`;
+    img.decode().then(() => {
+      const ctx = c.getContext("2d");
+      ctx.drawImage(img, 0, 0, 160, 160);
+      paintMap(ctx, 160, out.grid, t.map);
+    }).catch(() => {});
+    return a;
+  });
+  $("shots").replaceChildren(...shots);
+  const pushes = $("pushes");
+  pushes.replaceChildren(document.createTextNode(`Turned up ×${out.up} here, it pushes toward `));
+  out.pushes.forEach((p, i) => {
+    if (i) pushes.append(document.createTextNode(i === out.pushes.length - 1 ? " and " : ", "));
+    const b = document.createElement("b");
+    b.textContent = p.label.split(",")[0];
+    b.title = `${p.label}: ${pct(p.before)} → ${pct(p.after)}`;
+    pushes.append(b, document.createTextNode(` (${pct(p.before)} → ${pct(p.after)})`));
+  });
+  pushes.append(document.createTextNode("."));
+}
+
+function closeCard() {
+  ui.card = null;
+  $("card").hidden = true;
 }
 
 // ------------------------------------------------------------------ verbs

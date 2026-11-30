@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
@@ -33,6 +33,32 @@ class ExperimentBody(BaseModel):
     neurons: list[int]
     verb: str
     value: float = 4.0
+
+
+class FindBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    image_id: str
+    label: str | None = None
+    box: list[float] | None = None
+
+
+class NeuronBody(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    image_id: str
+    block: int
+    neuron: int
+
+
+def index_samples(lab: LabModel) -> int:
+    """The bundled example pictures, always in the gallery, with their credits."""
+    import json
+
+    folder = STATIC / "lab" / "samples"
+    samples = json.loads((folder / "samples.json").read_text(encoding="utf-8"))
+    credits = {s["file"]: {"credit": s.get("credit"), "url": s.get("url")} for s in samples}
+    return lab.index_folder(folder, credits=credits)
 
 
 def create_app(lab: LabModel) -> FastAPI:
@@ -73,6 +99,23 @@ def create_app(lab: LabModel) -> FastAPI:
     @app.post("/lab/v1/experiment")
     async def experiment(body: ExperimentBody) -> dict:
         return await run(lab.experiment, body.image_id, body.block, body.neurons, body.verb, body.value)
+
+    @app.post("/lab/v1/find")
+    async def find(body: FindBody) -> dict:
+        if (body.label is None) == (body.box is None):
+            raise LabError("find by a class (label) or by a box on the picture, not both")
+        if body.label is not None:
+            return await run(lab.find_class, body.image_id, body.label)
+        return await run(lab.find_region, body.image_id, body.box)
+
+    @app.post("/lab/v1/neuron")
+    async def neuron(body: NeuronBody) -> dict:
+        return await run(lab.neuron, body.image_id, body.block, body.neuron)
+
+    @app.get("/lab/v1/gallery/{index}.jpg")
+    async def gallery(index: int) -> Response:
+        data = await asyncio.to_thread(lab.gallery_jpeg, index)
+        return Response(data, media_type="image/jpeg", headers={"cache-control": "max-age=3600"})
 
     @app.get("/")
     def page() -> FileResponse:

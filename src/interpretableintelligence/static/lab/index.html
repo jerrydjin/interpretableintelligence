@@ -23,6 +23,7 @@
       <div class="stage-sq" id="stage">
         <canvas id="photo" aria-label="The picture the model is looking at"></canvas>
         <canvas id="heat" aria-hidden="true"></canvas>
+        <div class="box" id="box" hidden></div>
         <div class="drop-veil" id="veil">Drop a picture</div>
       </div>
       <div class="tray">
@@ -34,14 +35,26 @@
     </section>
 
     <section class="right" id="panel">
+      <form class="find" id="find" autocomplete="off">
+        <input id="find-q" type="search" list="labels" placeholder="Find neurons for a class, like tabby" aria-label="Find neurons for a class, or open one like b6 402">
+        <datalist id="labels"></datalist>
+        <p class="hint" id="find-hint">or drag a box on the picture · open one with <kbd>b6 402</kbd></p>
+      </form>
+
       <div class="step">
         <div class="step-head"><span>Block</span><span class="hint">early → late</span></div>
         <div class="blocks" id="blocks" role="tablist" aria-label="Block"></div>
       </div>
 
       <div class="step">
-        <div class="step-head"><span>Neurons</span><span class="hint" id="neuron-hint">most active here; pick any</span></div>
+        <div class="step-head"><span id="neuron-title">Neurons</span><span class="hint" id="neuron-hint">most active here; pick any</span></div>
         <div class="neurons" id="neurons"></div>
+      </div>
+
+      <div class="step card" id="card" hidden>
+        <div class="step-head"><span id="card-title"></span><span class="hint">fires most on</span></div>
+        <div class="shots" id="shots"></div>
+        <p class="pushes" id="pushes"></p>
       </div>
 
       <div class="step">

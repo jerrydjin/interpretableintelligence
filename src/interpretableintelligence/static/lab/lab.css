@@ -111,3 +111,28 @@ body.dragging .drop-veil { opacity: 1; }
 .key i { width: 8px; height: 8px; border-radius: 50%; background: var(--ink-3); opacity: 0.6; display: inline-block; }
 .key i.mine { background: var(--signal); opacity: 1; margin-left: 4px; }
 .right.up .key i.mine { background: var(--steer); }
+
+/* find: one box for classes and neuron ids; drag on the picture for a place */
+.find { display: grid; gap: 6px; margin: 0; }
+.find input {
+  width: 100%; box-sizing: border-box; font: inherit; font-size: 16px; color: var(--ink);
+  padding: 11px 16px; border-radius: 999px; border: 1px solid var(--line-2); background: var(--sheet);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.find input:focus { outline: none; border-color: var(--ink); box-shadow: 0 0 0 4px var(--well); }
+.find .hint { margin: 0 16px; }
+.find kbd { font: inherit; color: var(--ink-2); background: var(--well); border-radius: 4px; padding: 0 4px; }
+.find .hint.err { color: var(--signal); }
+.stage-sq { cursor: crosshair; touch-action: none; }
+.box { position: absolute; z-index: 2; border: 2px solid var(--paper); border-radius: 6px; box-shadow: 0 0 0 1px rgba(20, 20, 19, 0.5), 0 0 0 9999px rgba(20, 20, 19, 0.25); pointer-events: none; }
+.clear { border: 0; background: var(--well); border-radius: 999px; padding: 2px 10px; margin-left: 8px; font: inherit; font-size: var(--t-small); color: var(--ink-2); cursor: pointer; }
+.clear:hover { color: var(--ink); }
+
+/* a neuron's card: its strongest gallery pictures and what it pushes */
+.card { animation: rise 0.35s cubic-bezier(0.22, 1, 0.36, 1); }
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+.shots { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
+.shots a { display: block; }
+.shots canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 8px; background: var(--plate); box-shadow: 0 0 0 1px var(--line); }
+.pushes { margin: 0; font-size: var(--t-small); color: var(--ink-2); line-height: 1.6; }
+.pushes b { font-family: var(--serif); font-size: 17px; font-weight: 400; color: var(--steer); letter-spacing: var(--serif-track); }

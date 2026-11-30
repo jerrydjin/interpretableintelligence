@@ -11,6 +11,13 @@ An experiment edits a set of neurons on every token of one block (``off``: times
 32 neurons whose mean activation on this picture is closest to one of the chosen neurons', so a
 random set removes about as much signal as the chosen one. All the runs go through the model as one
 batch, each row with its own edit.
+
+Finding neurons: for a class, every block's neurons are ranked by activation times the gradient of
+the class's log-probability (summed over tokens: the first-order change if the neuron were switched
+off); for a box on the picture, by how much more a neuron fires inside the box than outside, in units
+of its spread over this picture. A neuron's card lists the gallery pictures (``--images`` plus the
+samples and every picture read this session) where it fires hardest, and the classes it pushes most
+when turned up.
 """
 
 from __future__ import annotations
@@ -32,6 +39,11 @@ MATCH_POOL = 32
 TOP_NEURONS = 8
 CACHE_IMAGES = 4
 ANSWER_ROWS = 5
+FOUND = 12  # neurons a search returns, across every block
+GALLERY_TOP = 6  # a neuron's strongest pictures shown on its card
+GALLERY_SESSION = 200  # pictures read during a session kept in the gallery
+PUSH_UP = 8.0  # how far a neuron's card turns it up to see which classes it pushes
+IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 
 
 class LabError(Exception):
@@ -52,6 +64,14 @@ class UnknownImage(LabError):
 
 class LabLoadError(ValueError):
     """The model cannot be put on the bench (not a classifier, no MLP found, ...)."""
+
+
+@dataclass
+class _Picture:
+    rgb: np.ndarray  # [S, S, 3] uint8, what the model saw
+    name: str
+    credit: str | None = None
+    url: str | None = None
 
 
 @dataclass
@@ -123,6 +143,10 @@ class LabModel:
         self._std = torch.tensor(std, device=self.device).view(1, 3, 1, 1)
         self._cache: OrderedDict[str, _Read] = OrderedDict()
         self._cache_images = max(1, int(cache_images))
+        self.gallery: list[_Picture] = []
+        self._gallery_ids: dict[str, int] = {}
+        self._peaks: list[torch.Tensor] = []  # per gallery picture, [blocks, neurons] peak over patches (float16)
+        self._session = 0
         self.load_ms = (time.perf_counter() - start) * 1000
 
     # ------------------------------------------------------------------ public
@@ -136,6 +160,8 @@ class LabModel:
             "n_random": N_RANDOM,
             "max_neurons": MAX_NEURONS,
             "max_up": MAX_UP,
+            "labels": self.labels,
+            "gallery": len(self.gallery),
         }
 
     def read(self, rgb: bytes) -> dict:
@@ -151,6 +177,9 @@ class LabModel:
             acts: list[torch.Tensor] = [torch.empty(0)] * len(self.downs)
             probs = self._forward(pixels, capture=acts)[0]
             self._remember(image_id, _Read(pixels=pixels, probs=probs, acts=acts))
+            if image_id not in self._gallery_ids and self._session < GALLERY_SESSION:
+                self._session += 1
+                self._add_to_gallery(image_id, _Picture(rgb=arr.copy(), name="a picture you used"), acts)
         entry = self._cache[image_id]
         return {"image_id": image_id, "answer": self._top(entry.probs)}
 
@@ -203,6 +232,229 @@ class LabModel:
             "n_random": len(others),
             "stands_out": bool(others) and beats == len(others),
         }
+
+    # ------------------------------------------------------------------ finding and reading neurons
+
+    def find_class(self, image_id: str, query: object) -> dict:
+        """The neurons, in any block, that push this picture's answer toward a class most."""
+        entry = self._entry(image_id)
+        c = self._resolve_label(query)
+        grads, acts = self._class_gradients(entry.pixels, c)
+        scored = []
+        for b, (a, g) in enumerate(zip(acts, grads)):
+            attr = (a * g).sum(dim=0)  # [neurons]
+            for v, n in zip(*torch.topk(attr, k=min(FOUND, attr.numel()))):
+                scored.append((float(v), b, int(n)))
+        scored.sort(reverse=True)
+        found = [self._found(entry, b, n, score) for score, b, n in scored[:FOUND] if score > 0]
+        return {"query": {"class": self.labels[c]}, "p": round(float(entry.probs[c]), 5), "neurons": found}
+
+    def find_region(self, image_id: str, box: object) -> dict:
+        """The neurons, in any block, that fire inside a box on the picture more than outside it."""
+        entry = self._entry(image_id)
+        x0, y0, x1, y1 = self._check_box(box)
+        scored = []
+        for b, acts in enumerate(entry.acts):
+            grid = _grid(acts.shape[0])
+            if grid is None:
+                continue
+            prefix, h, w = grid
+            ys = (torch.arange(h, dtype=torch.float32) + 0.5) / h
+            xs = (torch.arange(w, dtype=torch.float32) + 0.5) / w
+            inside = (((ys >= y0) & (ys <= y1))[:, None] & ((xs >= x0) & (xs <= x1))[None, :]).reshape(-1).to(acts.device)
+            if not inside.any() or inside.all():
+                continue
+            patch = acts[prefix:]
+            spread = patch.std(dim=0)
+            floor = 0.1 * float(spread.median()) + 1e-6  # so a neuron that is near zero everywhere cannot win on a tiny spread
+            score = (patch[inside].mean(dim=0) - patch[~inside].mean(dim=0)) / (spread + floor)
+            for v, n in zip(*torch.topk(score, k=min(FOUND, score.numel()))):
+                scored.append((float(v), b, int(n)))
+        if not scored:
+            raise LabError("draw a box over part of the picture, not all of it")
+        scored.sort(reverse=True)
+        found = [self._found(entry, b, n, score) for score, b, n in scored[:FOUND] if score > 0]
+        return {"query": {"box": [x0, y0, x1, y1]}, "neurons": found}
+
+    def neuron(self, image_id: str, block: int, neuron: int) -> dict:
+        """One neuron's card: where it fires here, its strongest gallery pictures, the classes it pushes."""
+        entry = self._entry(image_id)
+        b = self._check_block(block)
+        n = self._check_neurons([neuron], b)[0]
+        acts = entry.acts[b]
+        grid = _grid(acts.shape[0])
+        patch = acts[grid[0] :] if grid else acts
+        width = acts.shape[1]
+        mult = torch.ones(1, width, device=self.device)
+        mult[0, n] = PUSH_UP
+        probs = self._forward(entry.pixels, edit=(b, mult))
+        lift = torch.log(probs[0] + 1e-9) - torch.log(entry.probs + 1e-9)
+        pushes = [
+            {"label": self.labels[i], "before": round(float(entry.probs[i]), 5), "after": round(float(probs[0][i]), 5)}
+            for i in torch.topk(lift, k=min(3, lift.numel())).indices.tolist()
+        ]
+        return {
+            "block": b + 1,
+            "id": n,
+            "peak": round(float(patch[:, n].max()), 4),
+            "map": self._map(acts, [n]),
+            "grid": self._grid_dict(acts),
+            "pushes": pushes,
+            "up": PUSH_UP,
+            "top": self._gallery_top(b, n),
+        }
+
+    def gallery_jpeg(self, index: int) -> bytes:
+        from interpretableintelligence.live import encode_jpeg
+
+        if not isinstance(index, int) or not 0 <= index < len(self.gallery):
+            raise LabError("no such gallery picture")
+        return encode_jpeg(self.gallery[index].rgb, max_edge=self.size)
+
+    def index_folder(self, folder, limit: int = 500, credits: dict | None = None, log=None) -> int:
+        """Add up to ``limit`` pictures from a folder to the gallery (centre square, model size)."""
+        from pathlib import Path
+
+        from interpretableintelligence.live import _square, read_image
+
+        folder = Path(folder).expanduser()
+        if not folder.is_dir():
+            raise LabLoadError(f"{folder} is not a folder of pictures")
+        files = sorted(p for p in folder.rglob("*") if p.suffix.lower() in IMAGE_SUFFIXES and not p.name.startswith("."))[:limit]
+        added = 0
+        batch: list[_Picture] = []
+        for i, path in enumerate(files):
+            try:
+                rgb = read_image(path)
+            except Exception:  # noqa: BLE001 (an unreadable file is skipped, not fatal)
+                continue
+            h, w = rgb.shape[:2]
+            side = min(h, w)
+            top, left = (h - side) // 2, (w - side) // 2
+            square = _square(rgb[top : top + side, left : left + side, :3], self.size)
+            meta = (credits or {}).get(path.name) or {}
+            batch.append(_Picture(rgb=square, name=str(path.relative_to(folder)), credit=meta.get("credit"), url=meta.get("url")))
+            if len(batch) == 16 or i == len(files) - 1:
+                added += self._index(batch)
+                batch = []
+                if log and (i + 1) % 96 < 16:
+                    log(f"indexed {i + 1} of {len(files)} pictures")
+        if batch:
+            added += self._index(batch)
+        return added
+
+    def _index(self, pictures: list[_Picture]) -> int:
+        added = 0
+        for pic in pictures:
+            key = hashlib.sha256(pic.rgb.tobytes()).hexdigest()[:16]
+            if key in self._gallery_ids:
+                continue
+            pixels = torch.from_numpy(pic.rgb).to(self.device).permute(2, 0, 1)[None].float() / 255.0
+            acts: list[torch.Tensor] = [torch.empty(0)] * len(self.downs)
+            self._forward((pixels - self._mean) / self._std, capture=acts)
+            self._add_to_gallery(key, pic, acts)
+            added += 1
+        return added
+
+    def _add_to_gallery(self, key: str, pic: _Picture, acts: list[torch.Tensor]) -> None:
+        peaks = []
+        for a in acts:
+            grid = _grid(a.shape[0])
+            peaks.append((a[grid[0] :] if grid else a).max(dim=0).values.half().cpu())
+        width = max(p.numel() for p in peaks)
+        self._peaks.append(torch.stack([torch.nn.functional.pad(p, (0, width - p.numel())) for p in peaks]))
+        self._gallery_ids[key] = len(self.gallery)
+        self.gallery.append(pic)
+
+    def _gallery_top(self, b: int, n: int) -> list[dict]:
+        if not self.gallery:
+            return []
+        peaks = torch.stack([p[b, n] for p in self._peaks]).float()
+        order = torch.argsort(peaks, descending=True)[:GALLERY_TOP].tolist()
+        pics = [self.gallery[i] for i in order]
+        pixels = torch.stack([torch.from_numpy(p.rgb).permute(2, 0, 1) for p in pics]).to(self.device).float() / 255.0
+        acts: list = [None] * len(self.downs)
+        self._forward_capture_block((pixels - self._mean) / self._std, b, acts)
+        out = []
+        for row, i in enumerate(order):
+            pic = self.gallery[i]
+            out.append({
+                "index": i,
+                "peak": round(float(peaks[i]), 4),
+                "map": self._map(acts[b][row], [n]),
+                "name": pic.name,
+                "credit": pic.credit,
+                "url": pic.url,
+            })
+        return out
+
+    @torch.no_grad()
+    def _forward_capture_block(self, pixels: torch.Tensor, b: int, store: list) -> None:
+        """One block's neurons for every row of a batch: ``store[b]`` becomes ``[rows, tokens, neurons]``."""
+
+        def hook(_module, args):
+            x = args[0]
+            store[b] = x.reshape(x.shape[0], -1, x.shape[-1]).detach().float()
+
+        handle = self.downs[b].register_forward_pre_hook(hook)
+        try:
+            self.model(pixel_values=pixels)
+        finally:
+            handle.remove()
+
+    def _class_gradients(self, pixels: torch.Tensor, c: int) -> tuple[list[torch.Tensor], list[torch.Tensor]]:
+        """Each block's neurons and the gradient of ``log p(c)`` with respect to them, ``[tokens, neurons]``."""
+        kept: list = [None] * len(self.downs)
+
+        def keep(i):
+            def hook(_module, args):
+                x = args[0]
+                x.retain_grad()
+                kept[i] = x
+            return hook
+
+        handles = [d.register_forward_pre_hook(keep(i)) for i, d in enumerate(self.downs)]
+        try:
+            with torch.enable_grad():
+                x = pixels.detach().clone().requires_grad_(True)
+                logits = self.model(pixel_values=x).logits.float()
+                torch.log_softmax(logits, dim=-1)[0, c].backward()
+        finally:
+            for h in handles:
+                h.remove()
+        acts = [k[0].reshape(-1, k.shape[-1]).detach() for k in kept]
+        grads = [k.grad[0].reshape(-1, k.shape[-1]).detach() for k in kept]
+        return grads, acts
+
+    def _found(self, entry: _Read, b: int, n: int, score: float) -> dict:
+        acts = entry.acts[b]
+        return {"block": b + 1, "id": n, "score": round(score, 5), "map": self._map(acts, [n]), "grid": self._grid_dict(acts)}
+
+    def _resolve_label(self, query: object) -> int:
+        if isinstance(query, int) and not isinstance(query, bool) and 0 <= query < len(self.labels):
+            return query
+        if not isinstance(query, str) or not query.strip():
+            raise LabError("name a class, for example one of the model's labels")
+        q = query.strip().lower()
+        aliases = [[a.strip().lower() for a in label.split(",")] for label in self.labels]
+        for match in (
+            lambda al: q in al,
+            lambda al: any(a.startswith(q) for a in al),
+            lambda al: any(q in a for a in al),
+        ):
+            for i, al in enumerate(aliases):
+                if match(al):
+                    return i
+        raise LabError(f"{self.name} has no class called {query.strip()!r}")
+
+    @staticmethod
+    def _check_box(box: object) -> tuple[float, float, float, float]:
+        if not isinstance(box, (list, tuple)) or len(box) != 4 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in box):
+            raise LabError("a box is [x0, y0, x1, y1], fractions of the picture from 0 to 1")
+        x0, y0, x1, y1 = (min(1.0, max(0.0, float(v))) for v in box)
+        x0, x1 = sorted((x0, x1))
+        y0, y1 = sorted((y0, y1))
+        return x0, y0, x1, y1
 
     # ------------------------------------------------------------------ model
 
