@@ -76,6 +76,7 @@ PAGES = {
     "blog/index.html": "/blog/",
     "blog/groot-1028/index.html": "/blog/",
     "live/index.html": "/live/",
+    "live/robot.html": "/live/",
 }
 
 
@@ -300,3 +301,31 @@ def test_explore_names_are_short_and_distinct_where_they_can_be():
     run = load_run(_repo() / "demo-data" / "vjepa-slim")
     position = [f["name"] for f in run["features"] if f["kind"] == "position"]
     assert len(position) == len(set(position))
+
+
+def test_robot_tab_pack_is_whole():
+    """The playground's robot tab (live/robot.html, `ii export-world`): every file it points at exists,
+    every feature it names has crops, and every frame has every button."""
+    pack_dir = ROOT / "live" / "packs" / "vjepa2ac-droid"
+    pack = json.loads((pack_dir / "pack.json").read_text(encoding="utf-8"))
+    assert pack["format"] == "ii-world-pack" and pack["version"] == 1
+    buttons = {b["id"] for b in pack["buttons"]}
+    assert buttons == {"real", "forward", "back", "left", "right", "up", "down", "close", "open"}
+    cells = pack["model"]["grid"]["h"] * pack["model"]["grid"]["w"]
+    for fid, feature in pack["features"].items():
+        for crop in feature["crops"]:
+            assert (pack_dir / crop["src"]).is_file(), fid
+    assert set(map(str, pack["always_on"])) <= set(pack["features"])
+    for clip in pack["clips"]:
+        frames = json.loads((pack_dir / clip["file"]).read_text(encoding="utf-8"))["frames"]
+        assert [f["t"] for f in frames] == [f["t"] for f in clip["frames"]]
+        for frame in frames:
+            assert (pack_dir / frame["img"]).is_file()
+            assert set(frame["buttons"]) == buttons
+            for item in frame["lit"]:
+                assert str(item["id"]) in pack["features"] and len(item["map"]) == cells
+            for b in frame["buttons"].values():
+                assert len(b["map"]) == cells and all(str(i) in pack["features"] for i, _ in b["top"])
+    page = (ROOT / "live" / "robot.html").read_text(encoding="utf-8")
+    assert 'href="robot.html" aria-current="page"' in page
+    assert 'href="robot.html"' in (ROOT / "live" / "index.html").read_text(encoding="utf-8")

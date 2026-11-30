@@ -693,3 +693,125 @@ def nt_pair_job(clips: int = 100, smoke: bool = True) -> dict:
 @app.local_entrypoint()
 def nt_pair(clips: int = 100, full: bool = False) -> None:
     _nt_report(nt_pair_job.remote(clips if full else 20, not full))
+
+
+# ----------------------------------------------------------------------------- playground actions tab: ii action-buttons
+
+
+def _buttons(dest: str, *extra: str) -> dict:
+    if not Path(dest, "action_buttons.json").exists():
+        _sh(["ii", "action-buttons", "--clips", CLIPS, "--out", dest, *extra])
+        volume.commit()
+    out = json.loads(Path(dest, "action_buttons.json").read_text())
+    out.pop("transitions", None)
+    return out
+
+
+@app.function(volumes={VOL: volume}, timeout=900, cpu=2, memory=8192)
+def ab_tiny_job() -> dict:
+    """CPU: the random stand-in on real clips, to catch bugs before paying for a GPU."""
+    return {"ab-tiny": _buttons(f"{RESULTS}/ab-tiny", "--tiny", "--max-clips", "6", "--latents", "64", "--k", "4", "--steps", "50",
+                                "--bootstrap", "50")}
+
+
+@app.function(volumes={VOL: volume}, gpu=GPU, timeout=int(HOURS * 3600), memory=49152)
+def ab_job(smoke: bool = True, clips: int = 20) -> dict:
+    name = "ab-smoke" if smoke else f"ab-{clips}"
+    real = ["--code-dir", CODE, "--checkpoint", CKPT]
+    extra = ["--max-clips", "6", "--steps", "300", "--bootstrap", "200"] if smoke else ["--max-clips", str(clips)]
+    return {name: _buttons(f"{RESULTS}/{name}", *real, *extra)}
+
+
+def _ab_report(results: dict) -> None:
+    for name, p in results.items():
+        _save_local(name, p, None)
+        d, v, m = p["different"], p["visible"], p["on_motion"]
+        print(name, p["verdict"], "layer", p["layer"], p["n_test_transitions"], "held-out transitions in", p["n_test_episodes"],
+              "episodes, FVU", round(p["sae"]["final_fvu"], 4))
+        print(f"  different {d['value']:.3f} [{d['lo']:.3f}, {d['hi']:.3f}]  visible {v['value']:.3f} [{v['lo']:.3f}, {v['hi']:.3f}]"
+              f"  on_motion {m['value']:.3f} [{m['lo']:.3f}, {m['hi']:.3f}]")
+        for b, x in p["buttons"].items():
+            print(f"  {b:8s} ratio {x['ratio_median']:.3f} read right {x['read_right']:.2f} top {x['top_features']}")
+
+
+@app.local_entrypoint()
+def ab_tiny() -> None:
+    _ab_report(ab_tiny_job.remote())
+
+
+@app.local_entrypoint()
+def ab(full: bool = False, clips: int = 20) -> None:
+    _ab_report(ab_job.remote(not full, clips))
+
+
+# ----------------------------------------------------------------------------- playground robot tab: ii export-world
+
+
+@app.function(volumes={VOL: volume}, timeout=1200, cpu=2, memory=8192)
+def world_tiny_job() -> dict:
+    """CPU: the random stand-in with the tiny check's SAE, to catch bugs before paying for a GPU."""
+    dest = f"{RESULTS}/world-tiny"
+    _sh(["ii", "export-world", "--clips", CLIPS, "--sae", f"{RESULTS}/ab-tiny/sae", "--out", dest, "--tiny",
+         "--tab-from", "6", "--tab-clips", "2", "--gallery-clips", "4"])
+    volume.commit()
+    return json.loads(Path(dest, "pack.json").read_text())
+
+
+@app.function(volumes={VOL: volume}, gpu=GPU, timeout=int(HOURS * 3600), memory=49152)
+def world_job() -> dict:
+    dest = f"{RESULTS}/world"
+    _sh(["ii", "export-world", "--clips", CLIPS, "--sae", f"{RESULTS}/ab-20/sae", "--out", dest, "--code-dir", CODE,
+         "--checkpoint", CKPT])
+    volume.commit()
+    return json.loads(Path(dest, "pack.json").read_text())
+
+
+@app.local_entrypoint()
+def world_tiny() -> None:
+    p = world_tiny_job.remote()
+    print(len(p["clips"]), "clips", len(p["features"]), "features")
+
+
+@app.local_entrypoint()
+def world() -> None:
+    p = world_job.remote()
+    print(len(p["clips"]), "clips", len(p["features"]), "features")
+
+
+@app.function(volumes={VOL: volume}, timeout=300)
+def tar_part(name: str, part: int, size: int = 1_500_000) -> tuple[bytes, int]:
+    """Chunk ``part`` of a tar.gz of ``results/<name>`` and the number of chunks (small returns only: no blob store)."""
+    import tarfile
+
+    tgz = Path(f"/tmp/{name}.tgz")
+    if not tgz.exists():
+        with tarfile.open(tgz, "w:gz") as tar:
+            tar.add(f"{RESULTS}/{name}", arcname=name)
+    data = tgz.read_bytes()
+    n = -(-len(data) // size)
+    return data[part * size : (part + 1) * size], n
+
+
+@app.local_entrypoint()
+def fetch_dir(name: str, dest: str = ".") -> None:
+    """Download ``results/<name>`` as ``<dest>/<name>.tgz`` in chunks."""
+    with open(Path(dest, f"{name}.tgz"), "wb") as fh:
+        chunk, n = tar_part.remote(name, 0)
+        fh.write(chunk)
+        for i in range(1, n):
+            fh.write(tar_part.remote(name, i)[0])
+    print(f"wrote {dest}/{name}.tgz in {n} parts")
+
+
+@app.function(timeout=900, cpu=2, memory=8192)
+def tests_job(select: str) -> str:
+    """CPU: run ``pytest tests/test_action_effects.py -k <select>`` on the image (for sessions with no local torch)."""
+    subprocess.run(["pip", "install", "-q", "pytest"], check=True)
+    r = subprocess.run(["python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_action_effects.py", "-k", select],
+                       cwd="/repo", capture_output=True, text=True)
+    return r.stdout[-4000:] + r.stderr[-2000:]
+
+
+@app.local_entrypoint()
+def tests(select: str = "action_buttons or export_world") -> None:
+    print(tests_job.remote(select))

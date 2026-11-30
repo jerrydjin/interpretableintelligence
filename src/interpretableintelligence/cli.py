@@ -1524,6 +1524,110 @@ def gripper_sae_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("action-buttons")
+def action_buttons_cmd(
+    clips: Annotated[
+        Path,
+        typer.Option("--clips", exists=True, file_okay=False, help="Clips from `ii get-clips --with-states` (video plus arm poses)."),
+    ],
+    out: Annotated[Path, typer.Option("--out", help="Directory for action_buttons.json and the SAE.")],
+    layer: Annotated[int | None, typer.Option("--layer", min=0, help="Predictor layer (0 = input, i = block i's output). Default: the last block.")] = None,
+    code_dir: Annotated[Path | None, typer.Option("--code-dir", help="Checkout of github.com/facebookresearch/vjepa2. Not needed with --tiny.")] = None,
+    checkpoint: Annotated[Path | None, typer.Option("--checkpoint", help="Local vjepa2-ac-vitg.pt.")] = None,
+    random_predictor: Annotated[bool, typer.Option("--random-predictor", help="Control: trained encoder, untrained predictor.")] = False,
+    tiny: Annotated[bool, typer.Option("--tiny", help="Random CPU stand-in (tests).")] = False,
+    max_clips: Annotated[int | None, typer.Option("--max-clips", min=1, help="Use only the first N clips.")] = None,
+    n_latents: Annotated[int, typer.Option("--latents", min=2, help="SAE dictionary size.")] = 4096,
+    k: Annotated[int, typer.Option("--k", min=1, help="BatchTopK k.")] = 32,
+    steps: Annotated[int, typer.Option("--steps", min=1, help="SAE training steps.")] = 3000,
+    stride: Annotated[int, typer.Option("--stride", min=1, help="Use every Nth transition.")] = 2,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for the folds, SAE and bootstrap.")] = 0,
+    bootstrap: Annotated[int, typer.Option("--bootstrap", min=1, help="Episode bootstrap resamples.")] = 2000,
+) -> None:
+    """Would action buttons (stay, left, close gripper...) visibly change V-JEPA 2-AC's predicted features? (Offline.)
+
+    Trains an SAE on the predictor's frame tokens, presses each button on held-out DROID frames and asks
+    whether the buttons can be told apart and whether their change is visible next to one step of the
+    clip. The verdict rule is fixed in the code.
+    """
+    from interpretableintelligence.adapters.vjepa2ac.model import load_vjepa2ac, tiny_world_model
+    from interpretableintelligence.device import pick_device
+    from interpretableintelligence.worldmodel.action_buttons import run_action_buttons
+    from interpretableintelligence.worldmodel.action_effects import load_trajectories
+
+    try:
+        if tiny:
+            model = tiny_world_model(seed=seed)
+        else:
+            if code_dir is None:
+                raise ValueError("--code-dir is required: a checkout of github.com/facebookresearch/vjepa2")
+            model = load_vjepa2ac(pick_device(), code_dir=code_dir, checkpoint=checkpoint, random_predictor=random_predictor, seed=seed)
+            model.predict_batch = 32
+        trajectories = load_trajectories(clips, max_clips=max_clips)
+        if not trajectories:
+            raise ValueError(f"no usable clips in {clips}")
+        result = run_action_buttons(model, trajectories, out, layer=layer, n_latents=n_latents, k=k, steps=steps, stride=stride,
+                                    seed=seed, n_boot=bootstrap, say=typer.echo)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    d, v = result["different"], result["visible"]
+    typer.echo(f"verdict: {result['verdict']} at layer {result['layer']} on {result['n_test_transitions']} held-out transitions")
+    typer.echo(f"  different (buttons read right) {d['value']:.3f} [{d['lo']:.3f}, {d['hi']:.3f}]")
+    typer.echo(f"  visible (vs one clip step)     {v['value']:.3f} [{v['lo']:.3f}, {v['hi']:.3f}]")
+    for name, b in result["buttons"].items():
+        typer.echo(f"  {name:8s} ratio {b['ratio_median']:.3f}  read right {b['read_right']:.2f}  top {[f['id'] for f in b['top_features']]}")
+    typer.echo(f"wrote {out}")
+
+
+@app.command("export-world")
+def export_world_cmd(
+    clips: Annotated[
+        Path,
+        typer.Option("--clips", exists=True, file_okay=False, help="Clips from `ii get-clips --with-states` (video plus arm poses)."),
+    ],
+    sae: Annotated[Path, typer.Option("--sae", exists=True, file_okay=False, help="SAE folder (weights.safetensors), e.g. `ii action-buttons`' sae/.")],
+    out: Annotated[Path, typer.Option("--out", help="Pack folder, e.g. demo-site/live/packs/vjepa2ac-droid.")],
+    layer: Annotated[int | None, typer.Option("--layer", min=0, help="Predictor layer the SAE was trained on. Default: the last block.")] = None,
+    tab_from: Annotated[int, typer.Option("--tab-from", min=0, help="Index of the first clip shown in the tab.")] = 20,
+    tab_clips: Annotated[int, typer.Option("--tab-clips", min=1, help="How many clips the tab shows.")] = 6,
+    gallery_clips: Annotated[int, typer.Option("--gallery-clips", min=1, help="Clips searched for each feature's crops (from the first).")] = 40,
+    stride: Annotated[int, typer.Option("--stride", min=1, help="Show every Nth frame (4 per second).")] = 2,
+    code_dir: Annotated[Path | None, typer.Option("--code-dir", help="Checkout of github.com/facebookresearch/vjepa2. Not needed with --tiny.")] = None,
+    checkpoint: Annotated[Path | None, typer.Option("--checkpoint", help="Local vjepa2-ac-vitg.pt.")] = None,
+    tiny: Annotated[bool, typer.Option("--tiny", help="Random CPU stand-in (tests).")] = False,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for the tiny stand-in.")] = 0,
+) -> None:
+    """Pack V-JEPA 2-AC's features and action buttons on DROID frames for the playground's robot tab.
+
+    Precomputed, so the page needs no model. Exploration only, never evidence.
+    """
+    from interpretableintelligence.adapters.vjepa2ac.model import load_vjepa2ac, tiny_world_model
+    from interpretableintelligence.device import pick_device
+    from interpretableintelligence.worldmodel.action_effects import load_trajectories
+    from interpretableintelligence.worldmodel.world_pack import run_world_pack
+
+    try:
+        if tiny:
+            model = tiny_world_model(seed=seed)
+        else:
+            if code_dir is None:
+                raise ValueError("--code-dir is required: a checkout of github.com/facebookresearch/vjepa2")
+            model = load_vjepa2ac(pick_device(), code_dir=code_dir, checkpoint=checkpoint, seed=seed)
+            model.predict_batch = 32
+        trajectories = load_trajectories(clips, max_clips=max(tab_from + tab_clips, gallery_clips))
+        tab = trajectories[tab_from : tab_from + tab_clips]
+        gallery = trajectories[:gallery_clips]
+        if not tab:
+            raise ValueError(f"no clips at --tab-from {tab_from} in {clips} ({len(trajectories)} usable)")
+        pack = run_world_pack(model, tab, gallery, sae, out, layer=layer, stride=stride, say=typer.echo)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    n = sum(len(c["frames"]) for c in pack["clips"])
+    typer.echo(f"wrote {out}: {len(pack['clips'])} clips, {n} frames, {len(pack['features'])} features")
+
+
 @app.command("export")
 def export_cmd(
     run_dir: Annotated[Path, typer.Argument(help="Run folder to export.")],
