@@ -202,6 +202,7 @@ h3 { font-size: var(--t-lead); line-height: 1.25; margin: 28px 0 8px; }
 .dw.t { color: var(--signal); }
 .dw small { font-family: var(--sans); font-size: var(--t-small); letter-spacing: 0; color: var(--ink-3); margin-left: 6px; font-variant-numeric: tabular-nums; }
 .tokens { display: flex; flex-wrap: wrap; gap: 8px; }
+.tokens:empty { min-height: 38px; } /* the features' place, kept until there are some, so nothing below moves */
 .token {
   display: inline-flex; align-items: center; gap: 10px; padding: 5px 14px 5px 6px; border-radius: 999px;
   border: 1px solid var(--line-2); background: var(--sheet); color: var(--ink-2); font: inherit; font-size: var(--t-small);
