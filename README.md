@@ -225,6 +225,14 @@ A real run is larger, mostly video and frame images. `--max-clips N` carries onl
 
 The model runs on a small backend (`ii serve-live` on your machine, `ii deploy-live` on your Modal account, scaled to zero when idle), and the page is a thin client of its versioned API (`docs/PLAYGROUND-API.md`). `demo-site/live/config.json` holds the backend's URL; with `"api": null` the page runs the pack in the browser instead (ONNX Runtime Web). `/live/features.html?api=http://127.0.0.1:8787` points one visit at a local backend (the words playground always runs in the browser).
 
+## Lab: experiments without writing hooks
+
+```bash
+uv run ii lab --model facebook/deit-tiny-patch16-224
+```
+
+`ii lab` loads a Hugging Face image classifier on your machine (any `owner/name` or a local folder) and opens a bench in the browser. Pick a picture, a block and some MLP neurons, then switch them off or turn them up. The page shows the class probabilities before and after, and puts the same edit on 20 random sets of neurons from the same block beside it, each random neuron matched to one of yours on how strongly it fires on this picture. It says whether yours moved the answer more than all 20. A neuron is one hidden unit of a block's MLP after its activation (the input of the down projection), so it needs no dictionary and works on any block of a ViT-style classifier (ViT, DeiT, DINOv2 and others with one block list). Exploration only: nothing is written and it never verifies anything.
+
 ## Layout
 
 | Path | What it is |
