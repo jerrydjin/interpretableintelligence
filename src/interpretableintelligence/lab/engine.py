@@ -269,7 +269,9 @@ class LabModel:
         grid = _grid(acts.shape[0])
         if grid is None:
             return None
-        values = acts[grid[0] :, neurons].sum(dim=1).clamp(min=0)
+        values = acts[grid[0] :, neurons].sum(dim=1)
+        # Above the picture's median, scaled to its peak: where these neurons fire more than they usually do here.
+        values = (values - values.median()).clamp(min=0)
         peak = float(values.max())
         if peak <= 0:
             return [0.0] * values.numel()

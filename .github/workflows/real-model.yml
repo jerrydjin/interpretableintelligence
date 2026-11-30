@@ -64,7 +64,7 @@ jobs:
         if: always()
         run: |
           cat ${{ runner.temp }}/lab-shots/verdicts.txt || true
-          for f in ${{ runner.temp }}/lab-shots/*.png; do base64 -w 60000 "$f" | sed "s/^/SHOT $(basename $f) /"; done
+          echo start; for f in ${{ runner.temp }}/lab-shots/*.png; do base64 -w 60000 "$f" | sed "s/^/SHOT $(basename $f) /"; done
       - name: Upload lab screenshots
         if: always()
         uses: actions/upload-artifact@v4

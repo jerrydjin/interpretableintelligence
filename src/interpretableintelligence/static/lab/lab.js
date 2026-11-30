@@ -116,7 +116,7 @@ function paintMap(ctx, size, grid, values) {
   const img = gx.createImageData(grid.w, grid.h);
   values.forEach((v, i) => {
     img.data[i * 4] = 20; img.data[i * 4 + 1] = 20; img.data[i * 4 + 2] = 19;
-    img.data[i * 4 + 3] = Math.round(255 * 0.62 * (1 - v));
+    img.data[i * 4 + 3] = Math.round(255 * 0.7 * (1 - v));
   });
   gx.putImageData(img, 0, 0);
   ctx.imageSmoothingEnabled = true;
@@ -341,7 +341,6 @@ function renderAnswer() {
       li.querySelector(".name").title = r.label;
     }
     const moved = ui.result && Math.abs(r.after - r.before) >= 0.005;
-    li.className = moved ? (r.after < r.before ? "down" : "up") : "";
     li.querySelector(".pct").innerHTML = moved ? `${pct(r.before)} → <b>${pct(r.after)}</b>` : `<b>${pct(r.after)}</b>`;
     const was = li.querySelector(".was");
     was.style.left = `${r.before * 100}%`;
