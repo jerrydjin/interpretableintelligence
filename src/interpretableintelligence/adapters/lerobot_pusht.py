@@ -40,7 +40,11 @@ class PushTDiffusion:
         self.policy = DiffusionPolicy.from_pretrained(policy).to(self.device).eval()
         cfg = self.policy.config
         self.cfg = cfg
-        self.pre, self.post = make_pre_post_processors(cfg, pretrained_path=policy)
+        # the checkpoint's processors name cuda; run them on our device (post-processor hands back CPU tensors)
+        self.pre, self.post = make_pre_post_processors(
+            cfg, pretrained_path=policy,
+            preprocessor_overrides={"device_processor": {"device": str(self.device)}},
+            postprocessor_overrides={"device_processor": {"device": "cpu"}})
         self.model = self.policy.diffusion
         self.encoder = self.model.rgb_encoder
         if isinstance(self.encoder, torch.nn.ModuleList):
