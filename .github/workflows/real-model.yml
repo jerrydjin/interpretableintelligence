@@ -60,6 +60,11 @@ jobs:
         env:
           # tests/test_lab.py::test_real_deit_tiny_lab saves screenshots of the bench here.
           II_LAB_SHOTS: ${{ runner.temp }}/lab-shots
+      - name: TEMP print lab screenshots (reverted before merge)
+        if: always()
+        run: |
+          cat ${{ runner.temp }}/lab-shots/verdicts.txt || true
+          for f in ${{ runner.temp }}/lab-shots/*.png; do echo "SHOT $(basename $f) $(convert "$f" -resize 50% -quality 82 jpg:- | base64 -w0)"; done
       - name: Upload lab screenshots
         if: always()
         uses: actions/upload-artifact@v4
