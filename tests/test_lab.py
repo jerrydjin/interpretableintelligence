@@ -381,7 +381,7 @@ def _bench_in_browser(lab: LabModel, shots: Path | None = None) -> dict:
             page.wait_for_function("() => document.querySelector('#neuron-title').textContent.startsWith('Fire in your box')")
             page.click(".clear")
             page.wait_for_function("() => document.querySelector('#neuron-title').textContent === 'Neurons'")
-            page.fill("#find-q", "zebra")
+            page.fill("#find-q", "qwertyuiop")  # a class no model has (ImageNet has zebra)
             page.press("#find-q", "Enter")
             page.wait_for_selector("#find-hint.err")
             page.locator(".blocks button").first.click()
