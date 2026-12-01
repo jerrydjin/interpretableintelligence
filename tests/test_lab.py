@@ -239,13 +239,13 @@ def test_find_region_prefers_neurons_that_fire_inside_the_box(lab):
 
 
 def test_neuron_card_shows_the_gallery_pictures_it_fires_on_most(lab, tmp_path):
-    from PIL import Image
+    from interpretableintelligence.live import encode_jpeg
 
     folder = tmp_path / "pics"
     (folder / "sub").mkdir(parents=True)
     for i in range(5):
         rgb = np.random.default_rng(100 + i).integers(0, 256, (SIZE + 8 * i, SIZE, 3), dtype=np.uint8)
-        Image.fromarray(rgb).save(folder / ("sub" if i % 2 else "") / f"p{i}.png")
+        (folder / ("sub" if i % 2 else "") / f"p{i}.jpg").write_bytes(encode_jpeg(rgb, max_edge=128))
     (folder / "notes.txt").write_text("not a picture")
     (folder / "broken.jpg").write_bytes(b"nope")
     before = len(lab.gallery)
@@ -269,13 +269,13 @@ def test_neuron_card_shows_the_gallery_pictures_it_fires_on_most(lab, tmp_path):
 
 
 def test_ii_lab_images_flag_indexes_a_folder(tiny, tmp_path, monkeypatch):
-    from PIL import Image
-
     import uvicorn
+
+    from interpretableintelligence.live import encode_jpeg
 
     folder = tmp_path / "pics"
     folder.mkdir()
-    Image.fromarray(np.zeros((SIZE, SIZE, 3), dtype=np.uint8)).save(folder / "a.png")
+    (folder / "a.jpg").write_bytes(encode_jpeg(np.zeros((SIZE, SIZE, 3), dtype=np.uint8), max_edge=SIZE))
     seen = {}
     monkeypatch.setattr(uvicorn, "run", lambda app, **kw: seen.update(app=app, **kw))
     result = CliRunner().invoke(app, ["lab", "--model", str(tiny), "--no-open", "--images", str(folder), "--port", "8799"])
