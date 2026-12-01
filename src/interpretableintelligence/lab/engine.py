@@ -569,6 +569,9 @@ class LabModel:
         if not isinstance(query, str) or not query.strip():
             raise LabError("name a class, for example one of the model's labels")
         q = query.strip().lower()
+        for i, label in enumerate(self.labels):
+            if label.strip().lower() == q:  # the full label, as list_pictures and find_neurons print it
+                return i
         aliases = [[a.strip().lower() for a in label.split(",")] for label in self.labels]
         for match in (
             lambda al: q in al,

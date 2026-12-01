@@ -336,3 +336,15 @@ def test_agent_steps_show_live_on_the_bench(lab):
     out = _agent_in_browser(lab, Path(shots) if shots else None)
     assert out["verdicts"] == ["Holds", "Didn't hold"]
     assert out["trail"][:2] == ["Pictures of cat", "Open"]
+
+
+def test_a_full_label_as_printed_resolves():
+    """list_pictures prints 'tench, Tinca tinca'; passing that back must find the class."""
+    from types import SimpleNamespace
+
+    fake = SimpleNamespace(labels=["tench, Tinca tinca", "goldfish, Carassius auratus", "chain saw, chainsaw"], name="m")
+    resolve = LabModel._resolve_label
+    assert resolve(fake, "tench, Tinca tinca") == 0
+    assert resolve(fake, " Chain saw, chainsaw ") == 2
+    assert resolve(fake, "goldfish") == 1
+    assert resolve(fake, "chainsaw") == 2
