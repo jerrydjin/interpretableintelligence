@@ -1869,7 +1869,7 @@ def lab_cmd(
     index_samples(lab)
     if images is not None:
         try:
-            n = lab.index_folder(images, limit=max_images, log=lambda line: typer.echo(f"  {line}"))
+            n = lab.index_folder(images, limit=max_images, log=lambda line: typer.echo(f"  {line}"), hold_out=True)
         except LabLoadError as exc:
             typer.echo(f"error: {exc}", err=True)
             raise typer.Exit(code=1) from exc
@@ -1883,6 +1883,22 @@ def lab_cmd(
 
         threading.Timer(1.0, open_in_browser, args=(url,)).start()
     uvicorn.run(create_app(lab), host=host, port=port, log_level="warning")
+
+
+@app.command("lab-mcp")
+def lab_mcp_cmd(
+    url: Annotated[str, typer.Option("--url", help="Where ii lab is running.")] = "http://127.0.0.1:8790",
+) -> None:
+    """The bench as tools for an AI agent: a Model Context Protocol server on stdio for Claude Code.
+
+    Start `ii lab --images DIR` first, then add this once with
+    `claude mcp add ii-lab -- uv run ii lab-mcp` and ask Claude a question about the model. Each call
+    shows live on the bench page; claims are checked by the bench on held-out pictures from DIR that
+    the agent cannot open. Exploration, never evidence.
+    """
+    from interpretableintelligence.lab.mcp import serve
+
+    serve(url)
 
 
 @app.command("serve-live")

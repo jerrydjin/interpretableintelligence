@@ -18,6 +18,16 @@
     <span class="pill" id="model">Loading</span>
   </header>
 
+  <section class="agent" id="agent" hidden>
+    <div class="agent-head">
+      <p class="question" id="question"></p>
+      <span class="agent-meta"><span id="agent-calls"></span><button type="button" class="live" id="live" aria-pressed="true"><i aria-hidden="true"></i>Live</button></span>
+    </div>
+    <ol class="trail" id="trail" aria-label="Steps the agent took"></ol>
+    <div class="claims" id="claims" aria-live="polite"></div>
+    <p class="final" id="final" hidden></p>
+  </section>
+
   <main class="lab">
     <section class="left">
       <div class="stage-sq" id="stage">

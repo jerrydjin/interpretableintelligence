@@ -44,6 +44,9 @@ GALLERY_TOP = 6  # a neuron's strongest pictures shown on its card
 GALLERY_SESSION = 200  # pictures read during a session kept in the gallery
 PUSH_UP = 8.0  # how far a neuron's card turns it up to see which classes it pushes
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
+RAW_KEEP = 256  # pictures whose pixels are kept, so one dropped from the activation cache is read again
+CLAIM_PICTURES = 5  # held-out pictures a claim is checked on
+CLAIM_MIN = 3  # fewer held-out pictures than this and a claim cannot be checked
 
 
 class LabError(Exception):
@@ -146,6 +149,10 @@ class LabModel:
         self.gallery: list[_Picture] = []
         self._gallery_ids: dict[str, int] = {}
         self._peaks: list[torch.Tensor] = []  # per gallery picture, [blocks, neurons] peak over patches (float16)
+        self._keys: list[str] = []  # per gallery picture, its id (hash of its pixels)
+        self._says: list[tuple[int, float]] = []  # per gallery picture, the model's top class and its probability
+        self._held: list[bool] = []  # per gallery picture, kept back to check claims (never shown to an agent)
+        self._raw: OrderedDict[str, bytes] = OrderedDict()
         self._session = 0
         self.load_ms = (time.perf_counter() - start) * 1000
 
@@ -179,7 +186,11 @@ class LabModel:
             self._remember(image_id, _Read(pixels=pixels, probs=probs, acts=acts))
             if image_id not in self._gallery_ids and self._session < GALLERY_SESSION:
                 self._session += 1
-                self._add_to_gallery(image_id, _Picture(rgb=arr.copy(), name="a picture you used"), acts)
+                self._add_to_gallery(image_id, _Picture(rgb=arr.copy(), name="a picture you used"), acts, probs)
+        self._raw[image_id] = bytes(rgb)
+        self._raw.move_to_end(image_id)
+        while len(self._raw) > RAW_KEEP:
+            self._raw.popitem(last=False)
         entry = self._cache[image_id]
         return {"image_id": image_id, "answer": self._top(entry.probs)}
 
@@ -233,6 +244,118 @@ class LabModel:
             "stands_out": bool(others) and beats == len(others),
         }
 
+    # ------------------------------------------------------------------ gallery, pictures and claims
+
+    def held_out(self) -> set[int]:
+        """Gallery pictures kept back for checking claims."""
+        return {i for i, h in enumerate(self._held) if h}
+
+    def says(self, index: int) -> dict:
+        top, p = self._says[index]
+        return {"label": self.labels[top], "p": round(p, 5)}
+
+    def read_gallery(self, index: int) -> dict:
+        if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < len(self.gallery):
+            raise LabError(f"gallery pictures are 0 to {len(self.gallery) - 1}")
+        return self.read(self.gallery[index].rgb.tobytes())
+
+    def square_file(self, path) -> bytes:
+        """A picture file on this machine as the model sees it: centre square, model size, RGB bytes."""
+        from pathlib import Path
+
+        from interpretableintelligence.live import _square, read_image
+
+        path = Path(path).expanduser()
+        if not path.is_file():
+            raise LabError(f"no picture at {path}")
+        try:
+            rgb = read_image(path)
+        except Exception as exc:
+            raise LabError(f"cannot read {path} as a picture") from exc
+        h, w = rgb.shape[:2]
+        side = min(h, w)
+        top, left = (h - side) // 2, (w - side) // 2
+        return _square(rgb[top : top + side, left : left + side, :3], self.size).tobytes()
+
+    def gallery_index(self, rgb: bytes) -> int | None:
+        return self._gallery_ids.get(hashlib.sha256(rgb).hexdigest()[:16])
+
+    def picture_jpeg(self, image_id: str) -> bytes:
+        from interpretableintelligence.live import encode_jpeg
+
+        if image_id not in self._raw:
+            raise UnknownImage("the bench no longer has this picture")
+        arr = np.frombuffer(self._raw[image_id], dtype=np.uint8).reshape(self.size, self.size, 3)
+        return encode_jpeg(arr, max_edge=self.size)
+
+    def check_claim(self, label: object, block: int, neurons: list[int], verb: str, value: float = 4.0) -> dict:
+        """Test an edit on held-out pictures nobody picked: does it beat all 20 random sets on most of them?
+
+        ``off`` claims "these neurons are needed for this class": checked on held-out pictures the
+        model calls that class, the effect being how far the class's log-probability falls. ``up``
+        claims "these neurons push toward this class": checked on held-out pictures of other classes,
+        the effect being how far its log-probability rises. Each picture is a win when the chosen
+        neurons' effect is larger than every one of 20 random sets matched on that picture. The claim
+        holds when at least 4 of 5 pictures are wins (all of them with only 3 or 4 pictures).
+        """
+        c = self._resolve_label(label)
+        b = self._check_block(block)
+        chosen = self._check_neurons(neurons, b)
+        if verb not in VERBS:
+            raise LabError(f"verb must be one of {', '.join(VERBS)}")
+        if verb == "up" and not (isinstance(value, (int, float)) and 1.0 < float(value) <= MAX_UP):
+            raise LabError(f"turn up by more than 1 and at most {MAX_UP:g} times")
+        factor = 0.0 if verb == "off" else float(value)
+        held = sorted(self.held_out(), key=lambda i: self._keys[i])  # a fixed order nobody chooses
+        pool = [i for i in held if (self._says[i][0] == c) == (verb == "off")][:CLAIM_PICTURES]
+        rows = []
+        for i in pool:
+            pic = self.gallery[i]
+            pixels = torch.from_numpy(pic.rgb).to(self.device).permute(2, 0, 1)[None].float() / 255.0
+            pixels = (pixels - self._mean) / self._std
+            acts: list[torch.Tensor] = [torch.empty(0)] * len(self.downs)
+            before = self._forward(pixels, capture=acts)[0]
+            sets = self._random_sets(self._keys[i], b, chosen, acts[b], N_RANDOM)
+            mult = torch.ones(1 + len(sets), acts[b].shape[1], device=self.device)
+            for row, ids in enumerate([chosen, *sets]):
+                mult[row, ids] = factor
+            after = self._forward(pixels.expand(mult.shape[0], -1, -1, -1), edit=(b, mult))
+            change = torch.log(after[:, c] + 1e-9) - torch.log(before[c] + 1e-9)
+            effect = (-change if verb == "off" else change).tolist()
+            mine, others = effect[0], effect[1:]
+            rows.append({
+                "index": i,
+                "name": pic.name,
+                "credit": pic.credit,
+                "url": pic.url,
+                "says": self.labels[self._says[i][0]],
+                "before": round(float(before[c]), 5),
+                "after": round(float(after[0, c]), 5),
+                "effect": round(mine, 5),
+                "random_max": round(max(others), 5),
+                "win": mine > max(others),
+                "map": self._map(acts[b], chosen),
+            })
+        wins = sum(r["win"] for r in rows)
+        need = 4 if len(rows) >= CLAIM_PICTURES else len(rows)
+        if len(rows) < CLAIM_MIN:
+            verdict = "untestable"
+        else:
+            verdict = "holds" if wins >= need else "fails"
+        grid = _grid(self._cache[next(iter(self._cache))].acts[b].shape[0]) if self._cache else None
+        return {
+            "label": self.labels[c],
+            "block": b + 1,
+            "neurons": chosen,
+            "verb": verb,
+            "value": factor,
+            "pictures": rows,
+            "wins": wins,
+            "need": need,
+            "verdict": verdict,
+            "grid": None if grid is None else {"h": grid[1], "w": grid[2]},
+        }
+
     # ------------------------------------------------------------------ finding and reading neurons
 
     def find_class(self, image_id: str, query: object) -> dict:
@@ -276,7 +399,7 @@ class LabModel:
         found = [self._found(entry, b, n, score) for score, b, n in scored[:FOUND] if score > 0]
         return {"query": {"box": [x0, y0, x1, y1]}, "neurons": found}
 
-    def neuron(self, image_id: str, block: int, neuron: int) -> dict:
+    def neuron(self, image_id: str, block: int, neuron: int, *, skip: set[int] | None = None) -> dict:
         """One neuron's card: where it fires here, its strongest gallery pictures, the classes it pushes."""
         entry = self._entry(image_id)
         b = self._check_block(block)
@@ -301,7 +424,7 @@ class LabModel:
             "grid": self._grid_dict(acts),
             "pushes": pushes,
             "up": PUSH_UP,
-            "top": self._gallery_top(b, n),
+            "top": self._gallery_top(b, n, skip),
         }
 
     def gallery_jpeg(self, index: int) -> bytes:
@@ -311,8 +434,12 @@ class LabModel:
             raise LabError("no such gallery picture")
         return encode_jpeg(self.gallery[index].rgb, max_edge=self.size)
 
-    def index_folder(self, folder, limit: int = 500, credits: dict | None = None, log=None) -> int:
-        """Add up to ``limit`` pictures from a folder to the gallery (centre square, model size)."""
+    def index_folder(self, folder, limit: int = 500, credits: dict | None = None, log=None, *, hold_out: bool = False) -> int:
+        """Add up to ``limit`` pictures from a folder to the gallery (centre square, model size).
+
+        ``hold_out`` keeps about half of them back (by their pixels' hash, so the same pictures every
+        time) for checking an agent's claims: an agent can neither open them nor see them on a card.
+        """
         from pathlib import Path
 
         from interpretableintelligence.live import _square, read_image
@@ -335,15 +462,15 @@ class LabModel:
             meta = (credits or {}).get(path.name) or {}
             batch.append(_Picture(rgb=square, name=str(path.relative_to(folder)), credit=meta.get("credit"), url=meta.get("url")))
             if len(batch) == 16 or i == len(files) - 1:
-                added += self._index(batch)
+                added += self._index(batch, hold_out)
                 batch = []
                 if log and (i + 1) % 96 < 16:
                     log(f"indexed {i + 1} of {len(files)} pictures")
         if batch:
-            added += self._index(batch)
+            added += self._index(batch, hold_out)
         return added
 
-    def _index(self, pictures: list[_Picture]) -> int:
+    def _index(self, pictures: list[_Picture], hold_out: bool = False) -> int:
         added = 0
         for pic in pictures:
             key = hashlib.sha256(pic.rgb.tobytes()).hexdigest()[:16]
@@ -351,12 +478,12 @@ class LabModel:
                 continue
             pixels = torch.from_numpy(pic.rgb).to(self.device).permute(2, 0, 1)[None].float() / 255.0
             acts: list[torch.Tensor] = [torch.empty(0)] * len(self.downs)
-            self._forward((pixels - self._mean) / self._std, capture=acts)
-            self._add_to_gallery(key, pic, acts)
+            probs = self._forward((pixels - self._mean) / self._std, capture=acts)[0]
+            self._add_to_gallery(key, pic, acts, probs, held=hold_out and int(key[:8], 16) % 2 == 1)
             added += 1
         return added
 
-    def _add_to_gallery(self, key: str, pic: _Picture, acts: list[torch.Tensor]) -> None:
+    def _add_to_gallery(self, key: str, pic: _Picture, acts: list[torch.Tensor], probs: torch.Tensor, held: bool = False) -> None:
         peaks = []
         for a in acts:
             grid = _grid(a.shape[0])
@@ -365,12 +492,18 @@ class LabModel:
         self._peaks.append(torch.stack([torch.nn.functional.pad(p, (0, width - p.numel())) for p in peaks]))
         self._gallery_ids[key] = len(self.gallery)
         self.gallery.append(pic)
+        self._keys.append(key)
+        top = int(torch.argmax(probs))
+        self._says.append((top, float(probs[top])))
+        self._held.append(bool(held))
 
-    def _gallery_top(self, b: int, n: int) -> list[dict]:
+    def _gallery_top(self, b: int, n: int, skip: set[int] | None = None) -> list[dict]:
         if not self.gallery:
             return []
         peaks = torch.stack([p[b, n] for p in self._peaks]).float()
-        order = torch.argsort(peaks, descending=True)[:GALLERY_TOP].tolist()
+        order = [i for i in torch.argsort(peaks, descending=True).tolist() if not skip or i not in skip][:GALLERY_TOP]
+        if not order:
+            return []
         pics = [self.gallery[i] for i in order]
         pixels = torch.stack([torch.from_numpy(p.rgb).permute(2, 0, 1) for p in pics]).to(self.device).float() / 255.0
         acts: list = [None] * len(self.downs)
@@ -546,6 +679,8 @@ class LabModel:
         return [{"label": self.labels[i], "before": round(float(before[i]), 5), "after": round(float(after[i]), 5)} for i in rows]
 
     def _entry(self, image_id: object) -> _Read:
+        if isinstance(image_id, str) and image_id not in self._cache and image_id in self._raw:
+            self.read(self._raw[image_id])  # dropped from the activation cache: read it again
         if not isinstance(image_id, str) or image_id not in self._cache:
             raise UnknownImage("the bench no longer has this picture; send it again")
         self._cache.move_to_end(image_id)

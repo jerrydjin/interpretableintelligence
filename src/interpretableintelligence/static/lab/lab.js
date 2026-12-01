@@ -34,6 +34,7 @@ async function boot() {
   const samples = await fetch("/static/lab/samples/samples.json").then((r) => r.json()).catch(() => []);
   buildThumbs(samples);
   if (samples.length) await pickSample(samples[0]);
+  wireAgent();
 }
 
 function buildThumbs(samples) {
@@ -383,6 +384,11 @@ async function openCard(block, id) {
   ui.card = { block, id };
   const out = await api("neuron", { image_id: ui.imageId, block, neuron: id });
   if (ui.card?.block !== block || ui.card?.id !== id) return;
+  renderCard(block, id, out);
+}
+
+function renderCard(block, id, out) {
+  ui.card = { block, id };
   $("card").hidden = false;
   $("card-title").textContent = `Block ${block} · #${id}`;
   const shots = out.top.map((t) => {
@@ -421,22 +427,34 @@ function closeCard() {
 
 // ------------------------------------------------------------------ verbs
 
-function wireVerbs() {
+function placeVerb() {
   const seg = document.querySelector(".seg");
   const ink = seg.querySelector(".seg-ink");
-  const place = () => {
-    const on = seg.querySelector('[aria-checked="true"]');
-    ink.style.left = `${on.offsetLeft}px`;
-    ink.style.width = `${on.offsetWidth}px`;
-  };
+  const on = seg.querySelector('[aria-checked="true"]');
+  ink.style.left = `${on.offsetLeft}px`;
+  ink.style.width = `${on.offsetWidth}px`;
+}
+
+function setVerb(verb, value) {
+  const seg = document.querySelector(".seg");
+  ui.verb = verb;
+  for (const o of seg.querySelectorAll("button")) o.setAttribute("aria-checked", String(o.dataset.verb === verb));
+  seg.classList.toggle("up", verb === "up");
+  $("panel").classList.toggle("up", verb === "up");
+  $("times").hidden = verb !== "up";
+  if (verb === "up" && value) {
+    ui.value = value;
+    $("value").value = String(value);
+    $("value-out").textContent = `×${value}`;
+  }
+  placeVerb();
+}
+
+function wireVerbs() {
+  const seg = document.querySelector(".seg");
   for (const b of seg.querySelectorAll("button")) {
     b.onclick = () => {
-      ui.verb = b.dataset.verb;
-      for (const o of seg.querySelectorAll("button")) o.setAttribute("aria-checked", String(o === b));
-      seg.classList.toggle("up", ui.verb === "up");
-      $("panel").classList.toggle("up", ui.verb === "up");
-      $("times").hidden = ui.verb !== "up";
-      place();
+      setVerb(b.dataset.verb);
       schedule();
     };
   }
@@ -445,7 +463,7 @@ function wireVerbs() {
     $("value-out").textContent = `×${ui.value}`;
     schedule(180);
   };
-  requestAnimationFrame(place);
+  requestAnimationFrame(placeVerb);
 }
 
 function wireDrop() {
@@ -577,6 +595,284 @@ async function busy(fn) {
   } finally {
     panel.classList.remove("busy");
   }
+}
+
+// ------------------------------------------------------------------ agent
+// An AI agent (ii lab-mcp) works the bench: each call it makes arrives as a step, shows as a card in
+// the trail and, while the page follows it live, puts the bench in that state. Click any card to go
+// back to that step and carry on by hand. Claims are graded by the bench on held-out pictures.
+
+const agent = { steps: [], budget: 40, follow: true, pics: new Map(), answers: new Map(), at: -1, queue: Promise.resolve() };
+
+function wireAgent() {
+  api("agent/trail").then((t) => { if (t.question) loadTrail(t); }).catch(() => {});
+  if (!window.EventSource) return;
+  const events = new EventSource("/lab/v1/agent/events");
+  events.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === "start") loadTrail(ev.trail);
+    else if (ev.type === "step") addStep(ev.step, ev.calls);
+  };
+  $("live").onclick = () => {
+    agent.follow = true;
+    markLive();
+    const last = [...agent.steps].reverse().find(showable);
+    if (last) enqueue(last);
+  };
+  for (const id of ["panel", "stage", "thumbs"]) {
+    $(id).addEventListener("pointerdown", () => {
+      if ($("agent").hidden || !agent.follow) return;
+      agent.follow = false; // you took over the bench
+      markLive();
+    }, true);
+  }
+}
+
+function markLive() {
+  $("live").setAttribute("aria-pressed", String(agent.follow));
+  $("live").lastChild.textContent = agent.follow ? "Live" : "Follow";
+}
+
+function loadTrail(t) {
+  agent.steps = [];
+  agent.at = -1;
+  agent.answers.clear();
+  agent.follow = true;
+  $("agent").hidden = false;
+  $("question").textContent = t.question;
+  $("trail").replaceChildren();
+  $("claims").replaceChildren();
+  $("final").hidden = true;
+  markLive();
+  for (const step of t.steps) addStep(step, t.calls, false);
+  agent.budget = t.budget;
+  $("agent-calls").textContent = `${t.calls} of ${t.budget} calls`;
+  const last = [...agent.steps].reverse().find(showable);
+  if (last) enqueue(last);
+}
+
+const showable = (step) => ["open_picture", "find_neurons", "inspect_neuron", "run_experiment"].includes(step.tool);
+
+function picture(imageId) {
+  if (!agent.pics.has(imageId)) {
+    const img = new Image();
+    img.src = `/lab/v1/picture/${imageId}.jpg`;
+    agent.pics.set(imageId, img.decode().then(() => img));
+  }
+  return agent.pics.get(imageId);
+}
+
+function galleryPicture(index) {
+  const key = `g${index}`;
+  if (!agent.pics.has(key)) {
+    const img = new Image();
+    img.src = `/lab/v1/gallery/${index}.jpg`;
+    agent.pics.set(key, img.decode().then(() => img));
+  }
+  return agent.pics.get(key);
+}
+
+function thumb(size, source, grid, map) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size * 2;
+  source.then((img) => {
+    const ctx = c.getContext("2d");
+    ctx.drawImage(img, 0, 0, size * 2, size * 2);
+    if (map) paintMap(ctx, size * 2, grid, map);
+  }).catch(() => {});
+  return c;
+}
+
+const short = (label) => String(label || "").split(",")[0];
+
+function stepView(step) {
+  const r = step.result;
+  switch (step.tool) {
+    case "list_pictures": return { icon: "list", title: r.label ? `Pictures of ${short(r.label)}` : "Pictures", sub: `${r.matching} found` };
+    case "open_picture": return { pic: true, title: "Open", sub: r.answer?.[0] ? short(r.answer[0].label) : "" };
+    case "find_neurons": {
+      const top = r.neurons[0];
+      return { pic: true, map: top?.map, grid: top?.grid, title: r.query.class ? `Find ${short(r.query.class)}` : "Find in box", sub: top ? `top b${top.block} #${top.id}` : "none" };
+    }
+    case "inspect_neuron": return { pic: true, map: r.map, grid: r.grid, title: `b${r.block} #${r.id}`, sub: `pushes ${short(r.pushes?.[0]?.label)}` };
+    case "run_experiment": return {
+      pic: true, map: r.map, grid: r.grid, title: `${r.verb === "off" ? "Off" : `×${r.value}`} b${r.block} ${r.neurons.map((n) => `#${n}`).join(" ")}`,
+      sub: r.stands_out ? `beats all ${r.n_random}` : `beats ${r.beats} of ${r.n_random}`, good: r.stands_out, dots: r,
+    };
+    case "claim": return { icon: "claim", title: "Claim", sub: verdictWord(r.verdict), good: r.verdict === "holds", bad: r.verdict !== "holds" };
+    default: return null;
+  }
+}
+
+const verdictWord = (v) => (v === "holds" ? "Holds" : v === "fails" ? "Didn't hold" : "Can't check");
+
+function miniDots(r) {
+  const box = document.createElement("span");
+  box.className = "mini";
+  const all = [r.shift, ...r.random.map((d) => d.shift)];
+  const top = Math.max(...all, 1e-4) * 1.08;
+  for (const d of r.random) {
+    const dot = document.createElement("i");
+    dot.style.left = `${(d.shift / top) * 100}%`;
+    box.append(dot);
+  }
+  const mine = document.createElement("i");
+  mine.className = "mine";
+  mine.style.left = `${(r.shift / top) * 100}%`;
+  box.append(mine);
+  return box;
+}
+
+function addStep(step, calls, apply = true) {
+  agent.steps.push(step);
+  if (step.tool === "open_picture") agent.answers.set(step.image_id, step.result.answer);
+  if (calls !== undefined) $("agent-calls").textContent = `${calls} of ${agent.budget} calls`;
+  if (step.tool === "finish") {
+    $("final").hidden = false;
+    $("final").textContent = step.result.answer;
+    return;
+  }
+  const view = stepView(step);
+  if (!view) return;
+  const li = document.createElement("li");
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = `tcard${view.good ? " good" : ""}${view.bad ? " bad" : ""}`;
+  b.dataset.i = step.i;
+  if (view.pic && step.image_id) b.append(thumb(40, picture(step.image_id), view.grid, view.map));
+  else {
+    const icon = document.createElement("span");
+    icon.className = `ticon ${view.icon}`;
+    b.append(icon);
+  }
+  const text = document.createElement("span");
+  text.className = "ttext";
+  const title = document.createElement("b");
+  title.textContent = view.title;
+  const sub = document.createElement("small");
+  sub.textContent = view.sub;
+  text.append(title, sub);
+  if (view.dots) text.append(miniDots(view.dots));
+  b.append(text);
+  b.onclick = () => {
+    if (step.tool === "claim") return $(`claim-${step.i}`)?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    agent.follow = false;
+    markLive();
+    enqueue(step);
+  };
+  li.append(b);
+  $("trail").append(li);
+  requestAnimationFrame(() => { li.classList.add("in"); $("trail").scrollTo({ left: $("trail").scrollWidth, behavior: "smooth" }); });
+  if (step.tool === "claim") addClaim(step);
+  if (apply && agent.follow && showable(step)) enqueue(step);
+}
+
+function addClaim(step) {
+  const r = step.result;
+  const card = document.createElement("article");
+  card.className = `claim ${r.verdict}`;
+  card.id = `claim-${step.i}`;
+  const head = document.createElement("div");
+  head.className = "claim-head";
+  const word = document.createElement("span");
+  word.className = "claim-verdict";
+  word.textContent = verdictWord(r.verdict);
+  const what = document.createElement("span");
+  what.className = "hint";
+  what.textContent = `${r.verb === "off" ? "off" : `×${r.value}`} · b${r.block} ${r.neurons.map((n) => `#${n}`).join(" ")} · ${short(r.label)}`;
+  head.append(word, what);
+  const text = document.createElement("p");
+  text.className = "claim-text";
+  text.textContent = r.statement;
+  const pics = document.createElement("div");
+  pics.className = "claim-pics";
+  for (const p of r.pictures) {
+    const f = document.createElement("figure");
+    f.className = p.win ? "win" : "loss";
+    f.title = `${short(p.says)}: ${short(r.label)} ${pct(p.before)} → ${pct(p.after)}`;
+    f.append(thumb(56, galleryPicture(p.index), r.grid, p.map));
+    const mark = document.createElement("span");
+    mark.className = "mark";
+    mark.textContent = p.win ? "✓" : "✕";
+    mark.setAttribute("aria-label", p.win ? "beat all 20 random sets" : "did not beat all 20 random sets");
+    f.append(mark);
+    pics.append(f);
+  }
+  const note = document.createElement("p");
+  note.className = "claim-note";
+  note.textContent = r.verdict === "untestable"
+    ? "Too few held-out pictures fit this claim. Start the bench with --images and more pictures of this class."
+    : `${r.wins} of ${r.pictures.length} new pictures beat all 20 random sets (needs ${r.need}) · after ${r.experiments_before} experiment${r.experiments_before === 1 ? "" : "s"}`;
+  card.append(head, text, pics, note);
+  $("claims").append(card);
+}
+
+function enqueue(step) {
+  agent.queue = agent.queue.then(() => applyStep(step)).catch(() => {});
+}
+
+async function showPicture(imageId) {
+  if (imageId === ui.imageId) return;
+  const img = await picture(imageId);
+  const square = document.createElement("canvas");
+  square.width = square.height = 448;
+  square.getContext("2d").drawImage(img, 0, 0, 448, 448);
+  ui.square = square;
+  ui.imageId = imageId;
+  ui.before = agent.answers.get(imageId) || [];
+  ui.credit = null;
+  ui.result = null;
+  ui.found = null;
+  ui.query = null;
+  $("credit").replaceChildren();
+  for (const t of $("thumbs").children) t.setAttribute("aria-pressed", "false");
+  drawPhoto();
+}
+
+async function applyStep(step) {
+  if (!step.image_id) return;
+  ui.run++; // drop any experiment of the page's own still in flight
+  clearTimeout(ui.timer);
+  agent.at = step.i;
+  for (const c of $("trail").querySelectorAll(".tcard")) c.setAttribute("aria-current", String(Number(c.dataset.i) === step.i));
+  await busy(async () => {
+    await showPicture(step.image_id);
+    const r = step.result;
+    if (step.tool === "open_picture") {
+      ui.picked = [];
+      ui.result = null;
+      closeCard();
+      await loadBlock();
+      renderAnswer();
+      $("result").hidden = true;
+      $("nudge").hidden = true;
+    } else if (step.tool === "find_neurons") {
+      const name = r.query.class ? short(r.query.class) : null;
+      ui.found = name
+        ? { title: `Push toward ${name}`, hint: `${pct(r.p)} now · all blocks`, neurons: r.neurons }
+        : { title: "Fire in the box", hint: "more than elsewhere · all blocks", neurons: r.neurons };
+      renderTiles();
+    } else if (step.tool === "inspect_neuron") {
+      ui.found = null;
+      ui.block = r.block;
+      ui.picked = [r.id];
+      markBlock();
+      await loadBlock();
+      renderCard(r.block, r.id, r);
+    } else if (step.tool === "run_experiment") {
+      ui.found = null;
+      ui.block = r.block;
+      ui.picked = [...r.neurons];
+      markBlock();
+      setVerb(r.verb, r.verb === "up" ? r.value : undefined);
+      await loadBlock();
+      ui.result = r;
+      $("nudge").hidden = true;
+      renderAnswer();
+      renderSpread();
+    }
+    drawHeat();
+  });
 }
 
 boot().catch((err) => { $("model").textContent = err.message; });
