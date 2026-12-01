@@ -373,6 +373,7 @@ def _bench_in_browser(lab: LabModel, shots: Path | None = None) -> dict:
             page.fill("#find-q", "b2 5")
             page.press("#find-q", "Enter")
             page.wait_for_function("() => document.querySelector('#card-title').textContent === 'Block 2 · #5'")
+            page.locator("#stage").scroll_into_view_if_needed()  # on a phone the card pushed it off screen
             stage = page.locator("#stage").bounding_box()
             page.mouse.move(stage["x"] + 4, stage["y"] + 4)
             page.mouse.down()
