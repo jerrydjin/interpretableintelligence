@@ -219,7 +219,7 @@ def test_find_class_ranks_by_the_first_order_effect_on_the_class(lab):
         assert slope == pytest.approx(n["score"], rel=0.05, abs=1e-4)
         assert len(n["map"]) == n["grid"]["h"] * n["grid"]["w"]
     with pytest.raises(LabError, match="no class"):
-        lab.find_class(image_id, "zebra")
+        lab.find_class(image_id, "qwertyuiop")
 
 
 def test_find_region_prefers_neurons_that_fire_inside_the_box(lab):
@@ -381,7 +381,7 @@ def _bench_in_browser(lab: LabModel, shots: Path | None = None) -> dict:
             page.wait_for_function("() => document.querySelector('#neuron-title').textContent.startsWith('Fire in your box')")
             page.click(".clear")
             page.wait_for_function("() => document.querySelector('#neuron-title').textContent === 'Neurons'")
-            page.fill("#find-q", "zebra")
+            page.fill("#find-q", "qwertyuiop")
             page.press("#find-q", "Enter")
             page.wait_for_selector("#find-hint.err")
             page.locator(".blocks button").first.click()
