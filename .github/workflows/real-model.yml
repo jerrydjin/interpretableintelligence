@@ -29,10 +29,11 @@ concurrency:
 jobs:
   deit-tiny:
     runs-on: ubuntu-latest
-    # Sized to finish in about 4 minutes, install and weights included. Runner speed
-    # varies by ~20% between jobs, so the cap sits one minute above the 5-minute
-    # target: it stops a hang without failing a run on a slow machine.
-    timeout-minutes: 6
+    # Sized to finish in about 4 minutes, install and weights included, plus under a
+    # minute for the lab bench in a browser. Runner speed varies by ~20% between jobs,
+    # so the cap sits one minute above the 6-minute target: it stops a hang without
+    # failing a run on a slow machine.
+    timeout-minutes: 7
     env:
       II_DEVICE: cpu
       HF_HUB_DISABLE_PROGRESS_BARS: "1"
@@ -56,6 +57,17 @@ jobs:
       - name: Real-model end-to-end pass
         # -m real_model replaces the default -m "not slow" from pyproject addopts.
         run: uv run pytest -m real_model -rA --durations=5
+        env:
+          # tests/test_lab.py::test_real_deit_tiny_lab saves screenshots of the bench here.
+          II_LAB_SHOTS: ${{ runner.temp }}/lab-shots
+      - name: Upload lab screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab-shots
+          path: ${{ runner.temp }}/lab-shots
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Save Hugging Face weights
         # Saved even when the test fails, so the next run does not download again.
         if: always() && steps.hf-cache.outputs.cache-hit != 'true'

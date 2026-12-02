@@ -1879,6 +1879,63 @@ def export_text_cmd(
 LIVE_DIR = Path("demo-site/live")
 
 
+@app.command("lab")
+def lab_cmd(
+    model: Annotated[
+        str,
+        typer.Option("--model", help="A Hugging Face image classifier (owner/name) or its folder on this machine."),
+    ] = "facebook/deit-tiny-patch16-224",
+    host: Annotated[str, typer.Option("--host", help="Interface to bind.")] = "127.0.0.1",
+    port: Annotated[int, typer.Option("--port", help="Port.")] = 8790,
+    no_open: Annotated[bool, typer.Option("--no-open", help="Do not open a browser.")] = False,
+    images: Annotated[
+        Path | None,
+        typer.Option("--images", help="A folder of your pictures (searched recursively) to find each neuron's strongest pictures in."),
+    ] = None,
+    max_images: Annotated[int, typer.Option("--max-images", min=1, help="Most pictures to index from --images.")] = 500,
+) -> None:
+    """Experiment bench: switch any block's neurons off or turn them up, beside matched random neurons.
+
+    Loads the classifier here (PyTorch, any block), opens a page where you pick a picture, a block and
+    some MLP neurons, and shows how far the model's answer moves against 20 random sets of neurons from
+    the same block matched on how strongly they fire. Find neurons by a class or a box on the picture,
+    and open any neuron to see the pictures (--images) it fires on most. Exploration, never evidence.
+    """
+    import uvicorn
+
+    from interpretableintelligence.device import pick_device
+    from interpretableintelligence.lab.engine import LabLoadError, LabModel
+    from interpretableintelligence.lab.http import create_app
+    from interpretableintelligence.view_launch import open_in_browser
+
+    device = pick_device()
+    typer.echo(f"loading {model}")
+    try:
+        lab = LabModel(model, device=device)
+    except (LabLoadError, ValueError, OSError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    from interpretableintelligence.lab.http import index_samples
+
+    index_samples(lab)
+    if images is not None:
+        try:
+            n = lab.index_folder(images, limit=max_images, log=lambda line: typer.echo(f"  {line}"))
+        except LabLoadError as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        typer.echo(f"indexed {n} pictures from {images}")
+    info = lab.info()
+    typer.echo(f"{len(info['blocks'])} blocks, {info['blocks'][0]['neurons']} neurons each, {info['n_labels']} classes, on {device.type} in {lab.load_ms / 1000:.1f} s")
+    url = f"http://{host}:{port}/"
+    typer.echo(f"bench on {url}  (Ctrl+C to stop)")
+    if not no_open:
+        import threading
+
+        threading.Timer(1.0, open_in_browser, args=(url,)).start()
+    uvicorn.run(create_app(lab), host=host, port=port, log_level="warning")
+
+
 @app.command("serve-live")
 def serve_live_cmd(
     packs: Annotated[Path, typer.Option("--packs", help="Directory of live packs (each with pack.json and sae.safetensors).")] = LIVE_DIR / "packs",
