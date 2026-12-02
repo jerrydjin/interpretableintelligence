@@ -91,6 +91,7 @@ TOOLS: list[dict] = [
             "(checked on held-out pictures the model calls <label>; the class's log-probability must fall more than for all 20 random sets). "
             "up: 'these neurons push toward <label>' (checked on held-out pictures of other classes). Holds when 4 of 5 pictures beat all 20 random sets, "
             "and, for off, when the neurons are specific: on held-out pictures of other classes their own answers fall at most half as much "
+            "and beat the random sets on fewer than half of them "
             "(otherwise 'not_specific': needed for answers in general, not for this class)."
         ),
         "inputSchema": {"type": "object", "properties": {"statement": {"type": "string", "description": "The claim in one plain sentence."}, "label": {"type": "string"}, "block": _BLOCK, "neurons": _NEURONS, "verb": _VERB, "value": _VALUE}, "required": ["statement", "label", "block", "neurons", "verb"], "additionalProperties": False},
@@ -302,6 +303,7 @@ class AgentSession:
                 "ok": sp["ok"],
                 "class_effect": sp["class_effect"],
                 "other_classes_effect": sp["other_effect"],
+                "other_classes_beating_random": f"{sp['other_wins']} of {len(sp['pictures'])}",
                 "other_pictures": [{"says": p["says"], "effect": p["effect"]} for p in sp["pictures"]],
             }
         if out["verdict"] == "not_specific":

@@ -315,8 +315,9 @@ class LabModel:
         holds when at least 4 of 5 pictures are wins (all of them with only 3 or 4 pictures).
 
         An ``off`` claim must also be specific: on held-out pictures of other classes, each picture's own
-        answer must fall far less (median effect at most 1/SPECIFIC_RATIO of the class's), or neurons that
-        are needed for every answer would pass as "needed for tench". Otherwise it is ``not_specific``.
+        answer must fall far less (median effect at most 1/SPECIFIC_RATIO of the class's) and the set must
+        not beat all 20 random sets on most of them, or neurons that are needed for every answer would pass
+        as "needed for tench". Otherwise it is ``not_specific``.
         """
         c = self._resolve_label(label)
         b = self._check_block(block)
@@ -354,13 +355,19 @@ class LabModel:
             other_rows = [self._claim_picture(i, self._says[i][0], b, chosen, factor, verb) for i in others]
             mine = statistics.median(r["effect"] for r in rows) if rows else 0.0
             theirs = statistics.median(r["effect"] for r in other_rows) if other_rows else None
-            ok = theirs is None or len(other_rows) < CLAIM_MIN or mine >= SPECIFIC_RATIO * max(theirs, 0.0)
+            # Specific when other classes' answers fall far less than this class's, and the set does not beat
+            # the random sets on most other-class pictures too (a generic set does, however big this class's fall).
+            other_wins = sum(r["win"] for r in other_rows)
+            ok = theirs is None or len(other_rows) < CLAIM_MIN or (
+                mine >= SPECIFIC_RATIO * max(theirs, 0.0) and other_wins < (len(other_rows) + 1) // 2
+            )
             specific = {
                 "ok": bool(ok),
                 "class_effect": round(mine, 5),
                 "other_effect": None if theirs is None else round(theirs, 5),
+                "other_wins": other_wins if other_rows else 0,
                 "ratio": SPECIFIC_RATIO,
-                "pictures": [{k: r[k] for k in ("index", "name", "says", "before", "after", "effect")} for r in other_rows],
+                "pictures": [{k: r[k] for k in ("index", "name", "says", "before", "after", "effect", "random_max", "win")} for r in other_rows],
             }
             if verdict == "holds" and not ok:
                 verdict = "not_specific"

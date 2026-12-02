@@ -358,11 +358,11 @@ def test_off_claim_must_be_specific(lab, monkeypatch):
         says[i] = (k + 1, 0.9)
     monkeypatch.setattr(lab, "_says", says)
 
-    def fake(effect_other):
+    def fake(effect_other, win_other=False):
         def picture(i, c, b, chosen, factor, verb):
             effect = 1.0 if c == 0 else effect_other
             return {"index": i, "name": "", "credit": None, "url": None, "says": lab.labels[says[i][0]], "before": 0.5, "after": 0.1,
-                    "effect": effect, "random_max": 0.1, "win": True, "map": []}
+                    "effect": effect, "random_max": 0.1, "win": True if c == 0 else win_other, "map": []}
         return picture
 
     monkeypatch.setattr(lab, "_claim_picture", fake(0.8))
@@ -375,6 +375,10 @@ def test_off_claim_must_be_specific(lab, monkeypatch):
 
     monkeypatch.setattr(lab, "_claim_picture", fake(0.3))
     assert lab.check_claim("cat", PLANT_BLOCK, [PLANT], "off")["verdict"] == "holds"
+    # Small next to cat's fall, but beating the random sets on most other classes too: still general.
+    monkeypatch.setattr(lab, "_claim_picture", fake(0.3, win_other=True))
+    out = lab.check_claim("cat", PLANT_BLOCK, [PLANT], "off")
+    assert out["verdict"] == "not_specific" and out["specific"]["other_wins"] == 4
     assert lab.check_claim("dog", PLANT_BLOCK, [PLANT], "up", 4)["specific"] is None  # up is read on other classes already
 
 
