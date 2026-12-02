@@ -704,7 +704,7 @@ function stepView(step) {
   }
 }
 
-const verdictWord = (v) => (v === "holds" ? "Holds" : v === "fails" ? "Didn't hold" : "Can't check");
+const verdictWord = (v) => ({ holds: "Holds", fails: "Didn't hold", not_specific: "Not specific" })[v] || "Can't check";
 
 function miniDots(r) {
   const box = document.createElement("span");
@@ -800,9 +800,12 @@ function addClaim(step) {
   }
   const note = document.createElement("p");
   note.className = "claim-note";
+  const tries = `after ${r.experiments_before} experiment${r.experiments_before === 1 ? "" : "s"}`;
   note.textContent = r.verdict === "untestable"
     ? "Too few held-out pictures fit this claim. Start the bench with --images and more pictures of this class."
-    : `${r.wins} of ${r.pictures.length} new pictures beat all 20 random sets (needs ${r.need}) · after ${r.experiments_before} experiment${r.experiments_before === 1 ? "" : "s"}`;
+    : r.verdict === "not_specific"
+      ? `Beat random on ${r.wins} of ${r.pictures.length}, but other classes' answers fell nearly as much: needed for answers in general · ${tries}`
+      : `${r.wins} of ${r.pictures.length} new pictures beat all 20 random sets (needs ${r.need}) · ${tries}`;
   card.append(head, text, pics, note);
   $("claims").append(card);
 }

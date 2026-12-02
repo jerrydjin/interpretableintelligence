@@ -185,7 +185,8 @@ body.dragging .drop-veil { opacity: 1; }
 .claim-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
 .claim-verdict { font-family: var(--serif); font-size: var(--t-lead); letter-spacing: var(--serif-track); }
 .claim.holds .claim-verdict { color: var(--real); }
-.claim.fails .claim-verdict { color: var(--fail); }
+.claim.fails .claim-verdict,
+.claim.not_specific .claim-verdict { color: var(--fail); }
 .claim.untestable .claim-verdict { color: var(--ink-3); }
 .claim-text { margin: 0; font-size: var(--t-small); color: var(--ink-2); line-height: 1.5; }
 .claim-pics { display: flex; gap: 6px; }

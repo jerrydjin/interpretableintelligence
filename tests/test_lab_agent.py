@@ -348,3 +348,51 @@ def test_a_full_label_as_printed_resolves():
     assert resolve(fake, " Chain saw, chainsaw ") == 2
     assert resolve(fake, "goldfish") == 1
     assert resolve(fake, "chainsaw") == 2
+
+
+def test_off_claim_must_be_specific(lab, monkeypatch):
+    """Neurons that every answer needs pass the random check on cat pictures, but must not pass as 'needed for cat'."""
+    held = sorted(lab.held_out(), key=lambda i: lab._keys[i])
+    says = list(lab._says)
+    for k, i in enumerate(held[5:9]):  # four held-out pictures now 'say' dog, car, tree, cup
+        says[i] = (k + 1, 0.9)
+    monkeypatch.setattr(lab, "_says", says)
+
+    def fake(effect_other):
+        def picture(i, c, b, chosen, factor, verb):
+            effect = 1.0 if c == 0 else effect_other
+            return {"index": i, "name": "", "credit": None, "url": None, "says": lab.labels[says[i][0]], "before": 0.5, "after": 0.1,
+                    "effect": effect, "random_max": 0.1, "win": True, "map": []}
+        return picture
+
+    monkeypatch.setattr(lab, "_claim_picture", fake(0.8))
+    general = lab.check_claim("cat", PLANT_BLOCK, [PLANT], "off")
+    assert general["verdict"] == "not_specific", general["specific"]
+    assert [p["says"] for p in general["specific"]["pictures"]] == ["dog", "car", "tree", "cup"]
+    s = _session(lab)
+    _, brief = s.call("claim", {"statement": "x", "label": "cat", "block": PLANT_BLOCK, "neurons": [PLANT], "verb": "off"})
+    assert brief["verdict"] == "not_specific" and "general" in brief["why"] and brief["specific"]["ok"] is False
+
+    monkeypatch.setattr(lab, "_claim_picture", fake(0.3))
+    assert lab.check_claim("cat", PLANT_BLOCK, [PLANT], "off")["verdict"] == "holds"
+    assert lab.check_claim("dog", PLANT_BLOCK, [PLANT], "up", 4)["specific"] is None  # up is read on other classes already
+
+
+def test_experiment_reads_one_class_in_the_verb_direction(lab):
+    s = _session(lab)
+    image_id = _open_first(s, "cat")
+    _, off = s.call("run_experiment", {"image_id": image_id, "block": PLANT_BLOCK, "neurons": [PLANT], "verb": "off"})
+    assert off["class"] == "cat" and off["class_logp_change"] < 0 and off["stands_out"] is True
+    # Turning the cat neuron up raises cat: read on dog, the same edit moves the wrong way and does not stand out.
+    _, up = s.call("run_experiment", {"image_id": image_id, "block": PLANT_BLOCK, "neurons": [PLANT], "verb": "up", "value": 4, "label": "dog"})
+    assert up["class"] == "dog" and up["class_logp_change"] < 0 and up["stands_out"] is False
+
+
+def test_failed_calls_are_kept_in_the_trail(lab):
+    s = _session(lab)
+    with pytest.raises(LabError):
+        s.call("inspect_neuron", {"image_id": "nope", "block": 1, "neurons": 3})
+    trail = s.trail()
+    assert len(trail["errors"]) == 1 and trail["errors"][0]["tool"] == "inspect_neuron" and trail["errors"][0]["after_step"] == 0
+    s.call("start_investigation", {"question": "again"})
+    assert s.trail()["errors"] == []

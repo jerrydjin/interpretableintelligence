@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import math
+import statistics
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -47,6 +48,7 @@ IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp")
 RAW_KEEP = 256  # pictures whose pixels are kept, so one dropped from the activation cache is read again
 CLAIM_PICTURES = 5  # held-out pictures a claim is checked on
 CLAIM_MIN = 3  # fewer held-out pictures than this and a claim cannot be checked
+SPECIFIC_RATIO = 2.0  # an off claim's class must fall at least this many times more than other pictures' own answers
 
 
 class LabError(Exception):
@@ -210,8 +212,11 @@ class LabModel:
             out.append({"id": int(n), "peak": round(float(patch[:, n].max()), 4), "map": self._map(acts, [n]), "top": n in top})
         return {"block": b + 1, "grid": self._grid_dict(acts), "neurons": out}
 
-    def experiment(self, image_id: str, block: int, neurons: list[int], verb: str, value: float = 4.0, n_random: int = N_RANDOM) -> dict:
+    def experiment(
+        self, image_id: str, block: int, neurons: list[int], verb: str, value: float = 4.0, n_random: int = N_RANDOM, label: object = None
+    ) -> dict:
         entry = self._entry(image_id)
+        c = int(entry.probs.argmax()) if label is None else self._resolve_label(label)
         b = self._check_block(block)
         chosen = self._check_neurons(neurons, b)
         if verb not in VERBS:
@@ -229,11 +234,22 @@ class LabModel:
         shifts = (0.5 * (probs - entry.probs[None]).abs().sum(dim=1)).tolist()
         mine, others = shifts[0], shifts[1:]
         beats = sum(1 for s in others if s < mine)
+        # the same edit read in one direction: off should lower the class, up should raise it
+        change = (torch.log(probs[:, c] + 1e-9) - torch.log(entry.probs[c] + 1e-9)).tolist()
+        toward = [-x if verb == "off" else x for x in change]
+        class_beats = sum(1 for t in toward[1:] if t < toward[0])
         return {
             "block": b + 1,
             "neurons": chosen,
             "verb": verb,
             "value": factor,
+            "class": {
+                "label": self.labels[c],
+                "change": round(change[0], 5),
+                "random_max": round(max(toward[1:]), 5) if len(toward) > 1 else None,
+                "beats": class_beats,
+                "stands_out": len(toward) > 1 and toward[0] > 0 and class_beats == len(toward) - 1,
+            },
             "shift": round(mine, 5),
             "answer": self._compare(entry.probs, probs[0]),
             "map": self._map(acts, chosen),
@@ -297,6 +313,10 @@ class LabModel:
         the effect being how far its log-probability rises. Each picture is a win when the chosen
         neurons' effect is larger than every one of 20 random sets matched on that picture. The claim
         holds when at least 4 of 5 pictures are wins (all of them with only 3 or 4 pictures).
+
+        An ``off`` claim must also be specific: on held-out pictures of other classes, each picture's own
+        answer must fall far less (median effect at most 1/SPECIFIC_RATIO of the class's), or neurons that
+        are needed for every answer would pass as "needed for tench". Otherwise it is ``not_specific``.
         """
         c = self._resolve_label(label)
         b = self._check_block(block)
@@ -310,38 +330,40 @@ class LabModel:
         pool = [i for i in held if (self._says[i][0] == c) == (verb == "off")][:CLAIM_PICTURES]
         rows = []
         for i in pool:
-            pic = self.gallery[i]
-            pixels = torch.from_numpy(pic.rgb).to(self.device).permute(2, 0, 1)[None].float() / 255.0
-            pixels = (pixels - self._mean) / self._std
-            acts: list[torch.Tensor] = [torch.empty(0)] * len(self.downs)
-            before = self._forward(pixels, capture=acts)[0]
-            sets = self._random_sets(self._keys[i], b, chosen, acts[b], N_RANDOM)
-            mult = torch.ones(1 + len(sets), acts[b].shape[1], device=self.device)
-            for row, ids in enumerate([chosen, *sets]):
-                mult[row, ids] = factor
-            after = self._forward(pixels.expand(mult.shape[0], -1, -1, -1), edit=(b, mult))
-            change = torch.log(after[:, c] + 1e-9) - torch.log(before[c] + 1e-9)
-            effect = (-change if verb == "off" else change).tolist()
-            mine, others = effect[0], effect[1:]
-            rows.append({
-                "index": i,
-                "name": pic.name,
-                "credit": pic.credit,
-                "url": pic.url,
-                "says": self.labels[self._says[i][0]],
-                "before": round(float(before[c]), 5),
-                "after": round(float(after[0, c]), 5),
-                "effect": round(mine, 5),
-                "random_max": round(max(others), 5),
-                "win": mine > max(others),
-                "map": self._map(acts[b], chosen),
-            })
+            rows.append(self._claim_picture(i, c, b, chosen, factor, verb))
         wins = sum(r["win"] for r in rows)
         need = 4 if len(rows) >= CLAIM_PICTURES else len(rows)
+        specific = None
         if len(rows) < CLAIM_MIN:
             verdict = "untestable"
         else:
             verdict = "holds" if wins >= need else "fails"
+        if verb == "off":
+            # Needed for this class, or needed for everything? The same edit on held-out pictures of other
+            # classes (one per class, same fixed order), read as how far each picture's own answer falls.
+            seen: set[int] = set()
+            others = []
+            for i in held:
+                top = self._says[i][0]
+                if top == c or top in seen:
+                    continue
+                seen.add(top)
+                others.append(i)
+                if len(others) == CLAIM_PICTURES:
+                    break
+            other_rows = [self._claim_picture(i, self._says[i][0], b, chosen, factor, verb) for i in others]
+            mine = statistics.median(r["effect"] for r in rows) if rows else 0.0
+            theirs = statistics.median(r["effect"] for r in other_rows) if other_rows else None
+            ok = theirs is None or len(other_rows) < CLAIM_MIN or mine >= SPECIFIC_RATIO * max(theirs, 0.0)
+            specific = {
+                "ok": bool(ok),
+                "class_effect": round(mine, 5),
+                "other_effect": None if theirs is None else round(theirs, 5),
+                "ratio": SPECIFIC_RATIO,
+                "pictures": [{k: r[k] for k in ("index", "name", "says", "before", "after", "effect")} for r in other_rows],
+            }
+            if verdict == "holds" and not ok:
+                verdict = "not_specific"
         grid = _grid(self._cache[next(iter(self._cache))].acts[b].shape[0]) if self._cache else None
         return {
             "label": self.labels[c],
@@ -353,7 +375,37 @@ class LabModel:
             "wins": wins,
             "need": need,
             "verdict": verdict,
+            "specific": specific,
             "grid": None if grid is None else {"h": grid[1], "w": grid[2]},
+        }
+
+    def _claim_picture(self, i: int, c: int, b: int, chosen: list[int], factor: float, verb: str) -> dict:
+        """One held-out picture of a claim: class ``c``'s log-probability change for the chosen neurons vs 20 random sets."""
+        pic = self.gallery[i]
+        pixels = torch.from_numpy(pic.rgb).to(self.device).permute(2, 0, 1)[None].float() / 255.0
+        pixels = (pixels - self._mean) / self._std
+        acts: list[torch.Tensor] = [torch.empty(0)] * len(self.downs)
+        before = self._forward(pixels, capture=acts)[0]
+        sets = self._random_sets(self._keys[i], b, chosen, acts[b], N_RANDOM)
+        mult = torch.ones(1 + len(sets), acts[b].shape[1], device=self.device)
+        for row, ids in enumerate([chosen, *sets]):
+            mult[row, ids] = factor
+        after = self._forward(pixels.expand(mult.shape[0], -1, -1, -1), edit=(b, mult))
+        change = torch.log(after[:, c] + 1e-9) - torch.log(before[c] + 1e-9)
+        effect = (-change if verb == "off" else change).tolist()
+        mine, others = effect[0], effect[1:]
+        return {
+            "index": i,
+            "name": pic.name,
+            "credit": pic.credit,
+            "url": pic.url,
+            "says": self.labels[self._says[i][0]],
+            "before": round(float(before[c]), 5),
+            "after": round(float(after[0, c]), 5),
+            "effect": round(mine, 5),
+            "random_max": round(max(others), 5),
+            "win": mine > max(others),
+            "map": self._map(acts[b], chosen),
         }
 
     # ------------------------------------------------------------------ finding and reading neurons

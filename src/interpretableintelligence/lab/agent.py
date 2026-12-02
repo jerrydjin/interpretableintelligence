@@ -30,6 +30,9 @@ RULES = (
     "sets matched on activation, on this picture only. 3) Only claim(...) states a conclusion. The bench "
     "checks it on held-out pictures you cannot see and answers holds, fails or untestable; report that "
     "verdict as it is, and never call something shown that the bench did not mark 'holds'. "
+    "In your answer, state as fact only what a claim marked 'holds' says. Everything else (what a neuron "
+    "seems to do, how parts connect, why a lead failed) is a guess from one picture: word it as one ('looked "
+    "like', 'on one picture') or leave it out. "
     f"4) You have {BUDGET} calls and {MAX_CLAIMS} claims per question; 'found nothing that holds' is a fine answer. "
     "5) End with finish(answer)."
 )
@@ -75,16 +78,20 @@ TOOLS: list[dict] = [
         "name": "run_experiment",
         "description": (
             "Switch neurons off or turn them up on this picture, beside 20 random sets from the same block matched on activation. "
-            "'shift' is how much of the answer moved (total variation, 0-1); 'stands_out' is true when it beats all 20. One picture only: a lead, not a result."
+            "'class' reads the edit on one class (label, default the picture's top class): its log-probability change, and 'stands_out' "
+            "true only when it moves the way the verb should (off: down, up: up) further than all 20 random sets. "
+            "'shift' is how much of the whole answer moved, in any direction (total variation, 0-1). One picture only: a lead, not a result."
         ),
-        "inputSchema": {"type": "object", "properties": {"image_id": _IMAGE, "block": _BLOCK, "neurons": _NEURONS, "verb": _VERB, "value": _VALUE}, "required": ["image_id", "block", "neurons", "verb"], "additionalProperties": False},
+        "inputSchema": {"type": "object", "properties": {"image_id": _IMAGE, "block": _BLOCK, "neurons": _NEURONS, "verb": _VERB, "value": _VALUE, "label": {"type": "string", "description": "The class to read the edit on; default the picture's top class."}}, "required": ["image_id", "block", "neurons", "verb"], "additionalProperties": False},
     },
     {
         "name": "claim",
         "description": (
             "State a conclusion and let the bench check it on held-out pictures you have not seen. off: 'these neurons are needed for <label>' "
             "(checked on held-out pictures the model calls <label>; the class's log-probability must fall more than for all 20 random sets). "
-            "up: 'these neurons push toward <label>' (checked on held-out pictures of other classes). Holds when 4 of 5 pictures beat all 20 random sets."
+            "up: 'these neurons push toward <label>' (checked on held-out pictures of other classes). Holds when 4 of 5 pictures beat all 20 random sets, "
+            "and, for off, when the neurons are specific: on held-out pictures of other classes their own answers fall at most half as much "
+            "(otherwise 'not_specific': needed for answers in general, not for this class)."
         ),
         "inputSchema": {"type": "object", "properties": {"statement": {"type": "string", "description": "The claim in one plain sentence."}, "label": {"type": "string"}, "block": _BLOCK, "neurons": _NEURONS, "verb": _VERB, "value": _VALUE}, "required": ["statement", "label", "block", "neurons", "verb"], "additionalProperties": False},
     },
@@ -125,14 +132,24 @@ class AgentSession:
         self.answer: str | None = None
         self.calls = 0
         self.claims = 0
+        self.errors: list[dict] = []
 
     # ------------------------------------------------------------------ public
 
     def trail(self) -> dict:
-        return {"question": self.question, "steps": self.steps, "answer": self.answer, "budget": BUDGET, "calls": self.calls}
+        return {"question": self.question, "steps": self.steps, "errors": self.errors, "answer": self.answer, "budget": BUDGET, "calls": self.calls}
 
     def call(self, tool: str, args: dict | None) -> tuple[dict | None, dict]:
-        """Run one tool: ``(step for the page or None, brief result for the agent)``. Raises ``LabError``."""
+        """Run one tool: ``(step for the page or None, brief result for the agent)``. Raises ``LabError``,
+        after noting the failed call in the trail."""
+        try:
+            return self._call(tool, args)
+        except LabError as exc:
+            if tool != "start_investigation" and self.question is not None:
+                self.errors.append({"after_step": len(self.steps), "tool": str(tool), "args": dict(args or {}), "error": str(exc), "at": time.time()})
+            raise
+
+    def _call(self, tool: str, args: dict | None) -> tuple[dict | None, dict]:
         args = dict(args or {})
         if tool not in TOOL_NAMES:
             raise LabError(f"no tool called {tool!r}")
@@ -158,7 +175,7 @@ class AgentSession:
         if not isinstance(question, str) or not question.strip():
             raise LabError("ask a question")
         self.question = question.strip()[:500]
-        self.steps, self.answer, self.calls, self.claims = [], None, 0, 0
+        self.steps, self.errors, self.answer, self.calls, self.claims = [], [], None, 0, 0
         info = self.lab.info()
         held = self.lab.held_out()
         brief = {
@@ -243,7 +260,7 @@ class AgentSession:
 
     def _run_experiment(self, args: dict) -> tuple[dict, dict, str]:
         image_id = args.get("image_id")
-        out = self.lab.experiment(image_id, args.get("block"), args.get("neurons"), args.get("verb"), args.get("value", 4.0))
+        out = self.lab.experiment(image_id, args.get("block"), args.get("neurons"), args.get("verb"), args.get("value", 4.0), label=args.get("label"))
         shifts = sorted(r["shift"] for r in out["random"])
         brief = {
             "block": out["block"],
@@ -253,8 +270,11 @@ class AgentSession:
             "shift": out["shift"],
             "random_max": shifts[-1] if shifts else None,
             "random_median": shifts[len(shifts) // 2] if shifts else None,
-            "beats": f"{out['beats']} of {out['n_random']}",
-            "stands_out": out["stands_out"],
+            "class": out["class"]["label"],
+            "class_logp_change": out["class"]["change"],
+            "class_random_max": out["class"]["random_max"],
+            "stands_out": out["class"]["stands_out"],
+            "beats": f"{out['class']['beats']} of {out['n_random']}",
             "answer": out["answer"],
             "where": map_digits(out["map"], out["grid"]),
         }
@@ -276,6 +296,16 @@ class AgentSession:
             "pictures": [{"says": p["says"], "before": p["before"], "after": p["after"], "effect": p["effect"], "random_max": p["random_max"], "win": p["win"]} for p in out["pictures"]],
             "claims_left": MAX_CLAIMS - self.claims,
         }
+        if out.get("specific"):
+            sp = out["specific"]
+            brief["specific"] = {
+                "ok": sp["ok"],
+                "class_effect": sp["class_effect"],
+                "other_classes_effect": sp["other_effect"],
+                "other_pictures": [{"says": p["says"], "effect": p["effect"]} for p in sp["pictures"]],
+            }
+        if out["verdict"] == "not_specific":
+            brief["why"] = "the neurons pass on this class's pictures, but other classes' answers fall nearly as much: they look needed for answers in general"
         if out["verdict"] == "untestable":
             brief["why"] = f"fewer than {CLAIM_MIN} held-out pictures fit this claim; add more pictures of this class with --images"
         last = next((s["image_id"] for s in reversed(self.steps) if s.get("image_id")), None)
