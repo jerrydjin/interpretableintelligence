@@ -1,16 +1,22 @@
-"""HTTP for ``ii lab``: the bench page and four JSON routes over one ``LabModel``, on this machine only."""
+"""HTTP for ``ii lab``: the bench page and its JSON routes over one ``LabModel``, on this machine only.
+
+``/lab/v1/agent/*`` is the agent's side (``ii lab-mcp`` calls it): one call per tool, and an event
+stream the page follows so each step shows on the bench as it happens.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
+from interpretableintelligence.lab.agent import AgentSession
 from interpretableintelligence.lab.engine import LabError, LabModel
 
 STATIC = Path(__file__).resolve().parent.parent / "static"
@@ -43,6 +49,13 @@ class FindBody(BaseModel):
     box: list[float] | None = None
 
 
+class AgentCall(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    tool: str
+    args: dict = {}
+
+
 class NeuronBody(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -64,6 +77,13 @@ def index_samples(lab: LabModel) -> int:
 def create_app(lab: LabModel) -> FastAPI:
     app = FastAPI(title="ii lab", docs_url=None, redoc_url=None, openapi_url=None)
     lock = asyncio.Lock()  # one experiment at a time: the hooks live on the shared model
+    session = AgentSession(lab)
+    listeners: set[asyncio.Queue] = set()
+    app.state.agent = session
+
+    def publish(event: dict) -> None:
+        for queue in list(listeners):
+            queue.put_nowait(event)
 
     @app.exception_handler(LabError)
     async def _lab_error(_request: Request, exc: LabError) -> JSONResponse:
@@ -116,6 +136,44 @@ def create_app(lab: LabModel) -> FastAPI:
     async def gallery(index: int) -> Response:
         data = await asyncio.to_thread(lab.gallery_jpeg, index)
         return Response(data, media_type="image/jpeg", headers={"cache-control": "max-age=3600"})
+
+    @app.get("/lab/v1/picture/{image_id}.jpg")
+    async def picture(image_id: str) -> Response:
+        data = await asyncio.to_thread(lab.picture_jpeg, image_id)
+        return Response(data, media_type="image/jpeg", headers={"cache-control": "max-age=3600"})
+
+    @app.post("/lab/v1/agent/call")
+    async def agent_call(body: AgentCall) -> dict:
+        step, brief = await run(session.call, body.tool, body.args)
+        if body.tool == "start_investigation":
+            publish({"type": "start", "trail": session.trail()})
+        elif step is not None:
+            publish({"type": "step", "step": step, "calls": session.calls})
+        return brief
+
+    @app.get("/lab/v1/agent/trail")
+    def agent_trail() -> dict:
+        return session.trail()
+
+    @app.get("/lab/v1/agent/events")
+    async def agent_events(request: Request) -> StreamingResponse:
+        queue: asyncio.Queue = asyncio.Queue()
+        listeners.add(queue)
+
+        async def stream():
+            try:
+                yield "retry: 2000\n\n"
+                while not await request.is_disconnected():
+                    try:
+                        event = await asyncio.wait_for(queue.get(), timeout=15)
+                    except TimeoutError:
+                        yield ": keep-alive\n\n"
+                        continue
+                    yield f"data: {json.dumps(event)}\n\n"
+            finally:
+                listeners.discard(queue)
+
+        return StreamingResponse(stream(), media_type="text/event-stream", headers={"cache-control": "no-store"})
 
     @app.get("/")
     def page() -> FileResponse:

@@ -136,3 +136,70 @@ body.dragging .drop-veil { opacity: 1; }
 .shots canvas { display: block; width: 100%; aspect-ratio: 1; border-radius: 8px; background: var(--plate); box-shadow: 0 0 0 1px var(--line); }
 .pushes { margin: 0; font-size: var(--t-small); color: var(--ink-2); line-height: 1.6; }
 .pushes b { font-family: var(--serif); font-size: 17px; font-weight: 400; color: var(--steer); letter-spacing: var(--serif-track); }
+
+/* ------------------------------------------------------------ the agent's trail */
+/* An agent (ii lab-mcp) works the bench: its question, a row of step cards that slide in, and the
+   bench's verdict on each claim. Only the verdicts say what holds; the agent's words sit under them. */
+.agent { max-width: 1120px; margin: 0 auto 18px; padding: 4px var(--gutter) 0; display: grid; gap: 12px; animation: rise 0.4s cubic-bezier(0.22, 1, 0.36, 1); }
+.agent-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; }
+.question { margin: 0; font-family: var(--serif); font-size: var(--t-lead); letter-spacing: var(--serif-track); line-height: 1.3; }
+.question::before { content: "“"; color: var(--ink-3); }
+.question::after { content: "”"; color: var(--ink-3); }
+.agent-meta { display: inline-flex; align-items: center; gap: 12px; font-size: var(--t-small); color: var(--ink-3); white-space: nowrap; }
+.live { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--line-2); background: var(--sheet); border-radius: 999px; padding: 4px 12px; font: inherit; font-size: var(--t-small); color: var(--ink-2); cursor: pointer; }
+.live i { width: 7px; height: 7px; border-radius: 50%; background: var(--ink-3); }
+.live[aria-pressed="true"] { color: var(--ink); border-color: var(--ink); }
+.live[aria-pressed="true"] i { background: var(--signal); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { box-shadow: 0 0 0 4px var(--signal-wash); } }
+
+.trail { list-style: none; margin: 0; padding: 2px 2px 8px; display: flex; gap: 8px; overflow-x: auto; scroll-snap-type: x proximity; scrollbar-width: thin; }
+.trail li { flex: none; scroll-snap-align: end; opacity: 0; transform: translateX(10px); transition: opacity 0.35s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
+.trail li.in { opacity: 1; transform: none; }
+.tcard {
+  display: flex; align-items: center; gap: 9px; height: 56px; padding: 0 12px 0 8px; border: 0; border-radius: 12px; background: var(--sheet);
+  box-shadow: 0 0 0 1px var(--line); font: inherit; text-align: left; cursor: pointer; color: var(--ink); transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+.tcard:hover { transform: translateY(-1px); box-shadow: 0 0 0 1px var(--line-2); }
+.tcard[aria-current="true"] { box-shadow: 0 0 0 2px var(--ink); }
+.tcard canvas { width: 40px; height: 40px; border-radius: 7px; background: var(--plate); flex: none; }
+.ttext { display: grid; gap: 1px; min-width: 92px; }
+.ttext b { font-weight: 500; font-size: var(--t-small); white-space: nowrap; }
+.ttext small { font-size: 12px; color: var(--ink-3); white-space: nowrap; }
+.tcard.good small { color: var(--signal); }
+.tcard.bad small { color: var(--fail); }
+.ticon { width: 40px; height: 40px; border-radius: 7px; background: var(--well); flex: none; position: relative; }
+.ticon.list::before { content: ""; position: absolute; inset: 12px 11px; background: linear-gradient(var(--ink-3) 0 2px, transparent 2px 7px, var(--ink-3) 7px 9px, transparent 9px 14px, var(--ink-3) 14px 16px); }
+.ticon.claim::before { content: ""; position: absolute; left: 50%; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; border: 2px solid var(--ink); }
+.tcard.good .ticon.claim { background: var(--real-wash); }
+.tcard.good .ticon.claim::before { border-color: var(--real); background: var(--real); }
+.mini { position: relative; height: 8px; margin-top: 3px; }
+.mini::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: var(--line); }
+.mini i { position: absolute; top: 50%; width: 4px; height: 4px; margin: -2px 0 0 -2px; border-radius: 50%; background: var(--ink-3); opacity: 0.5; }
+.mini i.mine { width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; background: var(--signal); opacity: 1; }
+
+/* a claim, graded by the bench on held-out pictures the agent never saw */
+.claims { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 10px; }
+.claims:empty { display: none; }
+.claim { display: grid; gap: 8px; padding: 14px 16px; border-radius: var(--radius); background: var(--sheet); box-shadow: 0 0 0 1px var(--line); animation: rise 0.45s cubic-bezier(0.22, 1, 0.36, 1); }
+.claim.holds { box-shadow: 0 0 0 1px var(--real); background: linear-gradient(var(--real-wash), var(--sheet) 70%); }
+.claim-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.claim-verdict { font-family: var(--serif); font-size: var(--t-lead); letter-spacing: var(--serif-track); }
+.claim.holds .claim-verdict { color: var(--real); }
+.claim.fails .claim-verdict,
+.claim.not_specific .claim-verdict { color: var(--fail); }
+.claim.untestable .claim-verdict { color: var(--ink-3); }
+.claim-text { margin: 0; font-size: var(--t-small); color: var(--ink-2); line-height: 1.5; }
+.claim-pics { display: flex; gap: 6px; }
+.claim-pics figure { position: relative; margin: 0; }
+.claim-pics canvas { display: block; width: 56px; height: 56px; border-radius: 8px; background: var(--plate); }
+.claim-pics .mark { position: absolute; right: -4px; bottom: -4px; width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font-size: 11px; color: var(--paper); background: var(--real); box-shadow: 0 0 0 2px var(--sheet); }
+.claim-pics .loss .mark { background: var(--ink-3); }
+.claim-pics .loss canvas { opacity: 0.6; }
+.claim-note { margin: 0; font-size: 12px; color: var(--ink-3); }
+.final { margin: 0; font-size: var(--t-small); color: var(--ink-2); line-height: 1.55; max-width: 72ch; }
+.final::before { content: "Agent · "; color: var(--ink-3); }
+@media (max-width: 860px) {
+  .agent { padding: 0 16px; }
+  .agent-head { flex-direction: column; gap: 6px; }
+  .claims { grid-template-columns: 1fr; }
+}
