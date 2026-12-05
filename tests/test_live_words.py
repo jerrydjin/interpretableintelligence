@@ -261,6 +261,10 @@ def test_bake_live_saves_the_pages_first_answer(words_run, tmp_path):
         scores = [score for _, score in rec["active"]["ids"]]
         assert scores and scores == sorted(scores, reverse=True) and min(scores) > 0
         assert {i for i, _ in rec["active"]["ids"]} <= {int(k) for k in rec["active"]["maps"]} | {int(k) for k in rec["maps"]}
+        # The words to offer on it: each on the pack's list, not its top word, with the strength
+        # (1 or 2) at which one feature made it the top word, those at 1 first.
+        assert all(w in WORDS and w != WORDS[rec["word"]] and push in (1, 2) for w, push in rec["suggest"])
+        assert [push for _, push in rec["suggest"]] == sorted(push for _, push in rec["suggest"])
         # The opening move: the switch for the pack's last word ("cup"), with a random switch beside it.
         flip = rec.get("flip")
         if flip:
@@ -268,6 +272,7 @@ def test_bake_live_saves_the_pages_first_answer(words_run, tmp_path):
             assert flip["on"] == [flip["toward"][0][0]] and len(flip["control"]["ids"]) == 1
             assert str(flip["word"]) in flip["prob"] and str(flip["word"]) in flip["boost"] and str(flip["word"]) in flip["control"]["prob"]
     assert any("flip" in rec for rec in baked["samples"].values())
+    assert any(rec["suggest"] for rec in baked["samples"].values())
 
     # The page with that answer: it opens on the switch at once and goes live without an error.
     import functools
