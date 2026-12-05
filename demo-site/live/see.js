@@ -13,7 +13,13 @@ const PACK = PARAMS.get("pack") || "packs/clip-b16-words/";
 const EMBER = [232, 88, 42];
 const FIRST = "01-coco-14475"; // the picture the page opens on (a teddy bear: its snout and eyes light up switches for snouts and eyes)
 const TARGET = "umbrella"; // the word it opens on (packs without it use their last word)
-const SUGGEST = ["snow", "umbrella", "cat", "pizza", "guitar"]; // one tap each, where on the list
+// Words offered one tap each. On an example picture: the words one feature can make it see there,
+// each with the strength it takes (worked out ahead of time, instant.json "suggest"); elsewhere these, the ones that worked on the
+// most example pictures (one feature at strength ×2 or less made each the top word).
+const SUGGEST = ["rainbow", "snow", "umbrella", "flowers", "fog"];
+// The words tried for "suggest": everyday words a visitor might type.
+const SUGGEST_POOL = ["snow", "umbrella", "cat", "pizza", "guitar", "dog", "fire", "rain", "beach", "ice cream", "teddy bear", "rubber duck", "banana", "night", "sunset", "forest", "ocean", "balloon", "robot", "car", "flowers", "spider", "cake", "lego", "fog", "sand", "rainbow", "snake", "volcano", "penguin", "owl", "bicycle", "chocolate", "mushroom", "castle", "lightning", "cheese", "shark", "tiger", "kitten"];
+const N_SUGGEST = 6; // words kept per picture
 const BAKE = PARAMS.has("bake");
 const N_WORDS = 6; // words shown
 const N_WHY = 6; // features shown for a word
@@ -66,6 +72,7 @@ const ui = {
   toward: null, // engine.toward() for the word, when it is not the top word: features to turn on
   on: new Set(), // features turned on (written onto every patch)
   push: 0.5, // how strongly, in units of each feature's training peak
+  wantPush: null, // the strength a tapped suggestion opens at (it needs that much here)
   boost: null, // words with them on
   boostControl: null, // words with as many random features turned on the same way
   curve: null, // the word's probability at every strength, with the switch and with the random one
@@ -276,13 +283,14 @@ async function bake() {
     ui.word = null;
     await showSample(sample, { word: null }); // what lights up inside, first
     const active = activeList(N_BAKED);
+    const suggest = await wordsItCanSee(); // the words to offer on it
     await explain(topWord(ui.state.seen)); // then why it sees its own top word
     const word = ui.word;
     const list = reasons();
     const seen = ui.state.seen;
     const maps = {};
     for (const r of list) maps[r.id] = q8(engine.featureMap(ui.state, r.id));
-    const rec = { word, why: list.map((r) => [r.id, +r.score.toPrecision(5)]), patches: q8(ui.why.patches), maps };
+    const rec = { word, suggest, why: list.map((r) => [r.id, +r.score.toPrecision(5)]), patches: q8(ui.why.patches), maps };
     const keep = new Set([word]);
     const top = (prob) => [...prob.keys()].sort((a, b) => prob[b] - prob[a]).slice(0, 12);
     top(seen.prob).forEach((w) => keep.add(w));
@@ -676,7 +684,8 @@ async function explain(word, off = [], on = []) {
   if (word !== topWord(ui.state.seen)) {
     ui.toward = await busy(() => engine.toward(ui.state, word, ui.background));
     // A word it barely sees needs a stronger push (measured on the example pictures).
-    if (!on.length) ui.push = ui.state.seen.prob[word] < 0.01 ? 1 : 0.5;
+    if (!on.length) ui.push = ui.wantPush || (ui.state.seen.prob[word] < 0.01 ? 1 : 0.5);
+    ui.wantPush = null;
   }
   if (ui.off.size) await runOff();
   if (ui.toward && !on.length && !off.length) await findSwitch();
@@ -1192,6 +1201,41 @@ function wordList(seen, before = null, { pick = true, skip = null } = {}) {
   );
 }
 
+// The words to offer on this picture, as [word, strength or null]: the baked ones for an example
+// picture, else SUGGEST.
+function suggestions() {
+  const baked = ui.picture?.sample && ui.instant?.samples?.[ui.picture.sample]?.suggest;
+  return (baked?.length ? baked : SUGGEST.map((w) => [w, null])).filter(([w]) => engine.vocab.includes(w));
+}
+
+// The words one feature can make it see on the picture on show: for each word of the pool (the
+// pack's whole list where the pool is not on it), the TRY features ranked first for it, each turned
+// on alone at strength 1 and 2; a word counts when one of them makes it the top word. Those won at
+// strength 1 come first. Same features and strengths as a visitor's "make it see".
+async function wordsItCanSee() {
+  const state = ui.state;
+  const top = (prob) => prob.indexOf(Math.max(...prob));
+  let pool = SUGGEST_POOL.map((w) => engine.vocab.indexOf(w)).filter((w) => w >= 0);
+  if (!pool.length) pool = engine.vocab.map((_, i) => i);
+  const won = [];
+  for (const w of pool) {
+    if (w === top(state.seen.prob)) continue;
+    const toward = await engine.toward(state, w, ui.background);
+    const cands = toward.ranked.filter((r) => r.score > 0).slice(0, TRY).map((r) => r.id);
+    let at = 0;
+    for (const id of cands) {
+      for (const push of [1, 2]) {
+        if (at && push >= at) break;
+        const seen = await engine.see(state, [{ id, kind: "add", value: push * (engine.features[id].max || 0) }]);
+        if (top(seen.prob) === w) at = push;
+      }
+      if (at === 1) break;
+    }
+    if (at) won.push([engine.vocab[w], at]);
+  }
+  return won.sort((a, b) => a[1] - b[1]).slice(0, N_SUGGEST);
+}
+
 // The one verb: make it see a word. Type one (any word, where the pack reads any) or tap one.
 function seeInput() {
   const list = el("datalist", { id: "vocab" }, engine.vocab.map((w) => el("option", { value: w })));
@@ -1200,24 +1244,25 @@ function seeInput() {
     class: "see-input",
     id: "see-input",
     value: ui.word != null ? engine.vocab[ui.word] : "",
-    placeholder: "Type a word, like umbrella",
+    placeholder: `Type a word, like ${suggestions()[0]?.[0] || "umbrella"}`,
     list: "vocab",
     autocomplete: "off",
     "aria-label": "Make it see",
     "data-testid": "see-input",
   });
   input.addEventListener("change", () => seeWord(input.value));
-  const chips = SUGGEST.filter((w) => engine.vocab.includes(w) && engine.vocab.indexOf(w) !== ui.word).slice(0, 4);
+  const chips = suggestions().filter(([w]) => engine.vocab.indexOf(w) !== ui.word).slice(0, 4);
   return el(
     "div",
     { class: "see-head" },
     el("label", { class: "see-label", for: "see-input" }, "Make it see"),
     el("div", { class: "see-field" }, input, list, el("button", { class: "see-go", type: "button", onclick: () => seeWord(input.value) }, "See")),
-    chips.length ? el("p", { class: "chips pills" }, chips.map((w) => el("button", { class: "chip", type: "button", "data-word": w, onclick: () => seeWord(w) }, w))) : null,
+    chips.length ? el("p", { class: "chips pills" }, chips.map(([w, push]) => el("button", { class: "chip", type: "button", "data-word": w, onclick: () => seeWord(w, push) }, w))) : null,
   );
 }
 
-async function seeWord(text) {
+// `push`: the strength to open at (a suggested word that needs ×2 opens at ×2).
+async function seeWord(text, push = null) {
   const typed = text.trim().toLowerCase().replace(/\s+/g, " ").slice(0, 60);
   if (!typed) return;
   // Enter, leaving the box and the button can all ask for the same word at once.
@@ -1238,6 +1283,7 @@ async function seeWord(text) {
     ui.state.seen = engine.wordsFrom(ui.state.seen.embed);
   }
   if (w < 0) return flash(`“${typed}” is not on the list of ${engine.vocab.length} words.`);
+  ui.wantPush = push;
   if (!ui.live && ui.picture?.sample && showBaked(ui.picture.sample, { word: w })) return;
   explain(w);
 }
