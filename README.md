@@ -225,6 +225,25 @@ A real run is larger, mostly video and frame images. `--max-clips N` carries onl
 
 The model runs on a small backend (`ii serve-live` on your machine, `ii deploy-live` on your Modal account, scaled to zero when idle), and the page is a thin client of its versioned API (`docs/PLAYGROUND-API.md`). `demo-site/live/config.json` holds the backend's URL; with `"api": null` the page runs the pack in the browser instead (ONNX Runtime Web). `/live/features.html?api=http://127.0.0.1:8787` points one visit at a local backend (the words playground always runs in the browser).
 
+## Lab: experiments without writing hooks
+
+```bash
+uv run ii lab --model facebook/deit-tiny-patch16-224
+```
+
+`ii lab` loads a Hugging Face image classifier on your machine (any `owner/name` or a local folder) and opens a bench in the browser. Pick a picture, a block and some MLP neurons, then switch them off or turn them up. The page shows the class probabilities before and after, and puts the same edit on 20 random sets of neurons from the same block beside it, each random neuron matched to one of yours on how strongly it fires on this picture. It says whether yours moved the answer more than all 20.
+
+To find neurons rather than browse them, type a class in the search box (for example `tabby`): it ranks the neurons in every block by how much they push this picture toward that class (activation times the gradient of its log probability). Or drag a box on the picture to rank the neurons that fire there more than elsewhere, or type `b6 402` to open block 6's neuron 402. Each neuron gets a card with the pictures it fires on most and the classes it pushes toward when turned up. Those pictures come from the bundled examples and every picture you open; `--images ~/Pictures/some-folder` adds a folder of your own (up to `--max-images`, 500 by default). A neuron is one hidden unit of a block's MLP after its activation (the input of the down projection), so it needs no dictionary and works on any block of a ViT-style classifier (ViT, DeiT, DINOv2 and others with one block list). Exploration only: nothing is written and it never verifies anything.
+
+### Let an AI agent work the bench
+
+```bash
+uv run ii lab --images ~/Pictures/some-folder      # leave it running
+claude mcp add ii-lab -- uv run ii lab-mcp          # once, in this repo
+```
+
+Then ask Claude Code a question such as "what makes it call this a tabby? prove it". `ii lab-mcp` gives the agent the bench's actions as tools (list and open pictures, find neurons, open a neuron's card, run an experiment against the 20 random sets, claim, finish). Every call shows on the bench page as it happens: the question at the top, a card per step (click one to go back to it and carry on by hand), and a card per claim. The agent cannot decide that something is shown. `claim` hands the edit to the bench, which checks it on held-out pictures from `--images` that the agent can neither open nor see on a card (about half the folder, the same half every time). An `off` claim ("these neurons are needed for tabby") is tried on held-out pictures the model calls tabby, an `up` claim ("these push toward tabby") on held-out pictures of other classes, and it holds when at least 4 of 5 pictures beat all 20 random sets. An `off` claim must also be specific: the bench runs the same edit on held-out pictures of other classes, and if their own answers fall more than half as much, or the neurons beat the random sets on most of those pictures too, the verdict is "not specific" (needed for answers in general, not for tabby). Each question gets 40 calls and 3 claims. It runs on your own Claude plan, with no API key and nothing in the cloud. Still exploration, never evidence.
+
 ## Layout
 
 | Path | What it is |
