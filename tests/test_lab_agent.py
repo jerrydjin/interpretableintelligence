@@ -400,3 +400,45 @@ def test_failed_calls_are_kept_in_the_trail(lab):
     assert len(trail["errors"]) == 1 and trail["errors"][0]["tool"] == "inspect_neuron" and trail["errors"][0]["after_step"] == 0
     s.call("start_investigation", {"question": "again"})
     assert s.trail()["errors"] == []
+
+
+def test_finish_points_at_a_lead_that_stood_out_but_was_never_claimed(lab):
+    s = _session(lab)
+    image_id = _open_first(s, "cat")
+    _, off = s.call("run_experiment", {"image_id": image_id, "block": PLANT_BLOCK, "neurons": [PLANT], "verb": "off"})
+    assert off["stands_out"]
+    with pytest.raises(LabError, match=rf"b{PLANT_BLOCK} #{PLANT} \(cat\)"):
+        s.call("finish", {"answer": "Nothing held."})
+    assert s.trail()["errors"][-1]["tool"] == "finish"
+    _, done = s.call("finish", {"answer": "Nothing held."})  # a second call ends anyway
+    assert done["done"] and done["held"] == []
+
+    s = _session(lab)
+    image_id = _open_first(s, "cat")
+    s.call("run_experiment", {"image_id": image_id, "block": PLANT_BLOCK, "neurons": [PLANT], "verb": "off"})
+    s.call("claim", {"statement": "Neuron 5 in block 3 is needed for cat.", "label": "cat", "block": PLANT_BLOCK, "neurons": [PLANT], "verb": "off"})
+    _, done = s.call("finish", {"answer": "b3 #5 is needed for cat."})  # claimed: no refusal
+    assert done["held"] == [f"b{PLANT_BLOCK} #{PLANT} off for cat"]
+
+
+def test_search_hints_name_neurons_by_block_and_split_general_sets(lab, monkeypatch):
+    s = _session(lab)
+    image_id = _open_first(s, "cat")
+    _, found = s.call("find_neurons", {"image_id": image_id, "label": "cat"})
+    assert all(n["ref"] == f"b{n['block']}#{n['id']}" for n in found["neurons"])
+    ids = [n["id"] for n in found["neurons"]]
+    if len(ids) != len(set(ids)):
+        assert "two different neurons" in found["note"]
+
+    def general(i, c, b, chosen, factor, verb):
+        return {"index": i, "name": "", "credit": None, "url": None, "says": lab.labels[lab._says[i][0]], "before": 0.5, "after": 0.1,
+                "effect": 1.0, "random_max": 0.1, "win": True, "map": []}
+
+    held = sorted(lab.held_out(), key=lambda i: lab._keys[i])
+    says = list(lab._says)
+    for k, i in enumerate(held[5:9]):
+        says[i] = (k + 1, 0.9)
+    monkeypatch.setattr(lab, "_says", says)
+    monkeypatch.setattr(lab, "_claim_picture", general)
+    _, out = s.call("claim", {"statement": "x", "label": "cat", "block": PLANT_BLOCK, "neurons": [PLANT, 9], "verb": "off"})
+    assert out["verdict"] == "not_specific" and out["tested"] == f"b{PLANT_BLOCK} #{PLANT} #9" and "split it" in out["next"]

@@ -34,6 +34,10 @@ RULES = (
     "seems to do, how parts connect, why a lead failed) is a guess from one picture: word it as one ('looked "
     "like', 'on one picture') or leave it out. "
     f"4) You have {BUDGET} calls and {MAX_CLAIMS} claims per question; 'found nothing that holds' is a fine answer. "
+    "How to search: a neuron is named by its block AND id (b5#176 and b7#176 are different neurons; copy 'ref'). "
+    "Test promising neurons one at a time before grouping them, and claim the smallest set that stands out. "
+    "If a claim comes back not_specific, split it: test each neuron alone and claim the one that stands out alone. "
+    "Spend your claims on separate leads rather than stopping at the first that holds; your answer is every claim that held. "
     "5) End with finish(answer)."
 )
 
@@ -98,7 +102,10 @@ TOOLS: list[dict] = [
     },
     {
         "name": "finish",
-        "description": "End the investigation with your answer for the user, in two or three plain sentences that match the bench's verdicts.",
+        "description": (
+            "End the investigation with your answer for the user, in two or three plain sentences that match the bench's verdicts. "
+            "If claims are left and a switch-off lead that stood out was never claimed, the first call is refused with the list; a second call ends anyway."
+        ),
         "inputSchema": {"type": "object", "properties": {"answer": {"type": "string"}}, "required": ["answer"], "additionalProperties": False},
     },
 ]
@@ -134,6 +141,7 @@ class AgentSession:
         self.calls = 0
         self.claims = 0
         self.errors: list[dict] = []
+        self.warned_leads = False
 
     # ------------------------------------------------------------------ public
 
@@ -177,6 +185,7 @@ class AgentSession:
             raise LabError("ask a question")
         self.question = question.strip()[:500]
         self.steps, self.errors, self.answer, self.calls, self.claims = [], [], None, 0, 0
+        self.warned_leads = False
         info = self.lab.info()
         held = self.lab.held_out()
         brief = {
@@ -240,8 +249,17 @@ class AgentSession:
         out = self.lab.find_class(image_id, args["label"]) if "label" in args else self.lab.find_region(image_id, args["box"])
         brief = {
             "query": out["query"],
-            "neurons": [{"block": n["block"], "id": n["id"], "score": n["score"], "where": map_digits(n["map"], n["grid"])} for n in out["neurons"]],
+            "neurons": [
+                {"ref": f"b{n['block']}#{n['id']}", "block": n["block"], "id": n["id"], "score": n["score"], "where": map_digits(n["map"], n["grid"])}
+                for n in out["neurons"]
+            ],
         }
+        ids = [n["id"] for n in out["neurons"]]
+        twins = sorted({i for i in ids if ids.count(i) > 1})
+        if twins:
+            brief["note"] = "the same id in two blocks is two different neurons: " + ", ".join(
+                " and ".join(f"b{n['block']}#{n['id']}" for n in out["neurons"] if n["id"] == i) for i in twins
+            )
         if "p" in out:
             brief["p"] = out["p"]
         return out, brief, image_id
@@ -306,8 +324,11 @@ class AgentSession:
                 "other_classes_beating_random": f"{sp['other_wins']} of {len(sp['pictures'])}",
                 "other_pictures": [{"says": p["says"], "effect": p["effect"]} for p in sp["pictures"]],
             }
+        brief["tested"] = f"b{out['block']} " + " ".join(f"#{n}" for n in out["neurons"])
         if out["verdict"] == "not_specific":
             brief["why"] = "the neurons pass on this class's pictures, but other classes' answers fall nearly as much: they look needed for answers in general"
+            if len(out["neurons"]) > 1:
+                brief["next"] = f"split it: run_experiment each of these neurons alone with label={out['label']!r}, and claim one that stands out alone"
         if out["verdict"] == "untestable":
             brief["why"] = f"fewer than {CLAIM_MIN} held-out pictures fit this claim; add more pictures of this class with --images"
         last = next((s["image_id"] for s in reversed(self.steps) if s.get("image_id")), None)
@@ -317,7 +338,31 @@ class AgentSession:
         answer = args.get("answer")
         if not isinstance(answer, str) or not answer.strip():
             raise LabError("write the answer")
+        leads = self.unclaimed_leads()
+        if leads and self.claims < MAX_CLAIMS and not self.warned_leads:
+            self.warned_leads = True
+            raise LabError(
+                f"you still have {MAX_CLAIMS - self.claims} claim(s), and these switch-off experiments stood out but were never claimed: "
+                + ", ".join(leads)
+                + ". Claim the strongest, or call finish again to end anyway."
+            )
         self.answer = answer.strip()[:2000]
-        verdicts = [s["result"]["verdict"] for s in self.steps if s["tool"] == "claim"]
-        out = {"answer": self.answer, "verdicts": verdicts}
-        return out, {"done": True, "verdicts": verdicts}, None
+        claims = [s["result"] for s in self.steps if s["tool"] == "claim"]
+        verdicts = [c["verdict"] for c in claims]
+        held = [f"b{c['block']} " + " ".join(f"#{n}" for n in c["neurons"]) + f" {c['verb']} for {c['label']}" for c in claims if c["verdict"] == "holds"]
+        out = {"answer": self.answer, "verdicts": verdicts, "held": held}
+        return out, {"done": True, "verdicts": verdicts, "held": held}, None
+
+    def unclaimed_leads(self) -> list[str]:
+        """Switch-off experiments whose class stood out, with a neuron no claim has covered, strongest first."""
+        claimed: set[tuple[int, int]] = {(s["result"]["block"], n) for s in self.steps if s["tool"] == "claim" for n in s["result"]["neurons"]}
+        leads: dict[str, float] = {}
+        for s in self.steps:
+            r = s["result"]
+            if s["tool"] != "run_experiment" or r.get("verb") != "off" or not r.get("class", {}).get("stands_out"):
+                continue
+            if all((r["block"], n) in claimed for n in r["neurons"]):
+                continue
+            ref = f"b{r['block']} " + " ".join(f"#{n}" for n in r["neurons"]) + f" ({r['class']['label']})"
+            leads[ref] = max(leads.get(ref, 0.0), -r["class"]["change"])
+        return [ref for ref, _ in sorted(leads.items(), key=lambda kv: -kv[1])][:5]
