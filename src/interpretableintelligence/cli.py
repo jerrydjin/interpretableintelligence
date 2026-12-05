@@ -1524,6 +1524,57 @@ def gripper_sae_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("policy-features")
+def policy_features_cmd(
+    out: Annotated[Path, typer.Option("--out", help="Directory for policy_features.json and the SAE.")],
+    policy: Annotated[str, typer.Option("--policy", help="LeRobot Push-T diffusion checkpoint on the Hugging Face Hub.")] = "lerobot/diffusion_pusht",
+    dataset: Annotated[str, typer.Option("--dataset", help="LeRobot dataset the states come from.")] = "lerobot/pusht",
+    tiny: Annotated[str | None, typer.Option("--tiny", help="CPU stand-in: 'planted' (positive control) or 'ignores' (negative control).")] = None,
+    stride: Annotated[int, typer.Option("--stride", min=1, help="Take every n-th dataset frame as a state.")] = 3,
+    max_episodes: Annotated[int | None, typer.Option("--max-episodes", min=2, help="Only the first n episodes (smoke runs).")] = None,
+    inference_steps: Annotated[int, typer.Option("--inference-steps", min=1, help="Deterministic DDIM steps per action.")] = 10,
+    width: Annotated[int, typer.Option("--width", min=8, help="SAE latents.")] = 2048,
+    k: Annotated[int, typer.Option("--k", min=1, help="Active SAE latents per token (BatchTopK).")] = 16,
+    sae_steps: Annotated[int, typer.Option("--sae-steps", min=1, help="SAE training steps.")] = 3000,
+    candidates: Annotated[int, typer.Option("--candidates", min=3, help="Most used latents the picker tries.")] = 128,
+    pick_states: Annotated[int, typer.Option("--pick-states", min=4, help="Fold-A states the picker scores on.")] = 48,
+    eval_states: Annotated[int, typer.Option("--eval-states", min=4, help="Held-out fold-B states (cap).")] = 300,
+    batch: Annotated[int, typer.Option("--batch", min=1, help="States per forward pass.")] = 64,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for folds, SAEs, noise and random sets.")] = 0,
+) -> None:
+    """Do a robot policy's SAE features steer its action, beyond random features and dictionaries? (Offline.)
+
+    Trains an SAE on the policy's vision tokens on one half of the episodes, picks the 3 features whose removal
+    moves the push direction most there, and removes them on the other half against random active features and
+    the picks of untrained SAEs. The verdict rule is fixed in the code (`policy_features.py`). Never a finding.
+    """
+    from interpretableintelligence import policy_features as pf
+
+    try:
+        if tiny:
+            harness = pf.tiny_setup(tiny, seed=seed)
+            settings = pf.TINY_SETTINGS
+            info = {"model": f"tiny-{tiny}"}
+        else:
+            from interpretableintelligence.adapters.lerobot_pusht import PushTDiffusion
+            from interpretableintelligence.device import pick_device
+
+            harness = PushTDiffusion(policy, dataset, device=pick_device(), stride=stride, max_episodes=max_episodes,
+                                     inference_steps=inference_steps, seed=seed, log=typer.echo)
+            settings = pf.Settings(width=width, k=k, sae_steps=sae_steps, candidates=candidates, pick_states=pick_states,
+                                   eval_states=eval_states, batch=batch, seed=seed)
+            info = harness.info()
+        result = pf.run(harness, out, settings, info=info, log=typer.echo)
+    except (ValueError, TypeError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    h = result["held_out"]
+    typer.echo(f"verdict: {result['verdict']} ({result['why']})")
+    typer.echo(f"  win rate {h['win_rate']:.2f} [{h['win_lo']:.2f}, {h['win_hi']:.2f}] on {h['covered']}/{h['states']} held-out states")
+    typer.echo(f"  median change: {h['median_change']}")
+    typer.echo(f"wrote {out}")
+
+
 @app.command("action-buttons")
 def action_buttons_cmd(
     clips: Annotated[
