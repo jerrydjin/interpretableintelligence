@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#faf9f5">
+  <title>Lab · ii</title>
+  <link rel="preload" href="/static/fonts/geist-400.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/site.css">
+  <link rel="stylesheet" href="/static/lab/lab.css">
+</head>
+<body>
+  <header class="bar">
+    <span class="mark">
+      <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><path d="M4 7.5 7.5 5.5 11 7.5 7.5 9.5Z" fill="#e8582a"/><path d="M4 7.5 7.5 9.5V20L4 18Z" fill="#c8400f"/><path d="M11 7.5 7.5 9.5V20L11 18Z" fill="#e04a14"/><path d="M11 3 14.5 1 18 3 14.5 5Z" fill="#141413"/><path d="M11 3 14.5 5V20L11 18Z" fill="#141413"/><path d="M18 3 14.5 5V20L18 18Z" fill="#45423b"/></svg>
+      <span>lab</span>
+    </span>
+    <span class="pill" id="model">Loading</span>
+  </header>
+
+  <main class="lab">
+    <section class="left">
+      <div class="stage-sq" id="stage">
+        <canvas id="photo" aria-label="The picture the model is looking at"></canvas>
+        <canvas id="heat" aria-hidden="true"></canvas>
+        <div class="box" id="box" hidden></div>
+        <div class="drop-veil" id="veil">Drop a picture</div>
+      </div>
+      <div class="tray">
+        <div class="thumbs" id="thumbs" aria-label="Example pictures"></div>
+        <label class="pill-btn" for="file">Your picture</label>
+        <input type="file" id="file" accept="image/*" hidden>
+      </div>
+      <p class="credit" id="credit"></p>
+    </section>
+
+    <section class="right" id="panel">
+      <form class="find" id="find" autocomplete="off">
+        <input id="find-q" type="search" list="labels" placeholder="Find neurons for a class, like tabby" aria-label="Find neurons for a class, or open one like b6 402">
+        <datalist id="labels"></datalist>
+        <p class="hint" id="find-hint">or drag a box on the picture · open one with <kbd>b6 402</kbd></p>
+      </form>
+
+      <div class="step">
+        <div class="step-head"><span>Block</span><span class="hint">early → late</span></div>
+        <div class="blocks" id="blocks" role="tablist" aria-label="Block"></div>
+      </div>
+
+      <div class="step">
+        <div class="step-head"><span id="neuron-title">Neurons</span><span class="hint" id="neuron-hint">most active here; pick any</span></div>
+        <div class="neurons" id="neurons"></div>
+      </div>
+
+      <div class="step card" id="card" hidden>
+        <div class="step-head"><span id="card-title"></span><span class="hint">fires most on</span></div>
+        <div class="shots" id="shots"></div>
+        <p class="pushes" id="pushes"></p>
+      </div>
+
+      <div class="step">
+        <div class="step-head"><span>Do</span></div>
+        <div class="verbs">
+          <div class="seg" role="radiogroup" aria-label="What to do">
+            <button type="button" role="radio" data-verb="off" aria-checked="true">Off</button>
+            <button type="button" role="radio" data-verb="up" aria-checked="false">Up</button>
+            <span class="seg-ink" aria-hidden="true"></span>
+          </div>
+          <label class="times" id="times" hidden><input type="range" id="value" min="2" max="20" step="1" value="4"><output id="value-out">×4</output></label>
+        </div>
+      </div>
+
+      <div class="step">
+        <div class="step-head"><span>Answer</span><span class="hint" id="answer-hint"></span></div>
+        <ol class="answer" id="answer" aria-live="polite"></ol>
+      </div>
+
+      <div class="step result" id="result" hidden>
+        <div class="step-head"><span>Against random neurons</span><span class="hint key"><i class="mine"></i>yours <i></i>random</span></div>
+        <div class="spread" id="spread" aria-hidden="true"><div class="axis"></div></div>
+        <p class="verdict" id="verdict"></p>
+      </div>
+      <p class="nudge" id="nudge" hidden>Pick a neuron to switch it off.</p>
+    </section>
+  </main>
+
+  <script type="module" src="/static/lab/lab.js"></script>
+</body>
+</html>
