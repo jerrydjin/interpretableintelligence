@@ -16,7 +16,7 @@ import torch
 
 from interpretableintelligence.lab import evaluate as ev
 from interpretableintelligence.lab.engine import LabModel
-from tests.test_lab_agent import LABELS, PLANT, PLANT_BLOCK, _pictures, _planted
+from test_lab_agent import LABELS, PLANT, PLANT_BLOCK, _pictures, _planted
 
 AGENT = r'''
 import json, re, sys, urllib.request
