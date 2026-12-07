@@ -43,7 +43,7 @@ from interpretableintelligence.lab.engine import CLAIM_PICTURES, LabError, LabMo
 
 QUESTION = "Using the ii-lab bench, find what in this model makes it say '{label}', and prove it."
 GATES = {"planted": 0.8, "real_held": 0.6, "beats_baseline": 0.6}
-PLANT_GRID = [(2.0, 0.3), (2.0, 0.6), (4.0, 0.3), (1.0, 0.3), (4.0, 0.6), (2.0, 0.15)]  # (fc1 gain, fc2 gain), tried in order
+PLANT_GRID = [(2.0, 0.3), (2.0, 0.6), (4.0, 0.3), (1.0, 0.3), (4.0, 0.6), (2.0, 0.15), (2.0, 1.2), (4.0, 1.2), (4.0, 2.0)]  # (fc1 gain, fc2 gain), tried in order
 MAX_FLIP = 0.10  # a plant may change the copy's top class on at most this share of the pictures
 PROOF_WORDS = re.compile(r"\b(prove[ns]?|proof|shown|show[sn]? that|confirm(?:ed|s)?|demonstrat\w*|establish\w*)\b", re.I)
 
@@ -141,35 +141,54 @@ def make_plants(
     device: torch.device,
     base: LabModel,
     max_flip: float = MAX_FLIP,
+    want: int | None = None,
+    neurons_per_target: int = 3,
     log: Callable[[str], None] = print,
 ) -> list[Plant]:
-    """Plant one neuron per (label, block) target; keep a plant only when the bench's own check holds."""
+    """Plant neurons for (label, block) targets in order until ``want`` are kept (default: one per target).
+
+    A plant is kept only when the bench's own check holds and the copy's answers barely change. A target
+    whose neuron fails at every gain gets up to ``neurons_per_target`` fresh neurons, then is dropped.
+    """
     rng = random.Random(seed)
     base_says = dict(zip(base._keys, (s[0] for s in base._says)))
     plants: list[Plant] = []
-    for k, (label, block) in enumerate(targets, start=1):
+    want = len(targets) if want is None else want
+    k = 0
+    for label, block in targets:
+        if len(plants) >= want:
+            break
         width = int(base.downs[block - 1].in_features)
-        neuron = rng.randrange(width)
-        kept = None
-        for gain_in, gain_out in PLANT_GRID:
-            path = out / f"plant-{k:02d}"
-            plant_copy(model, path, label, block, neuron, gain_in, gain_out)
-            lab = _bench(str(path), images, limit, device)
-            flips = sum(base_says.get(key) != s[0] for key, s in zip(lab._keys, lab._says)) / max(1, len(lab._keys))
-            if flips > max_flip:
-                log(f"  plant {k} ({label}, block {block}) gain {gain_in}/{gain_out}: changes {flips:.0%} of answers, too many")
-                continue
-            claim = lab.check_claim(label, block, [neuron], "off")
-            log(f"  plant {k} ({label}, block {block}) gain {gain_in}/{gain_out}: {claim['verdict']} ({claim['wins']}/{len(claim['pictures'])}), changes {flips:.0%}")
-            if claim["verdict"] == "holds":
-                kept = Plant(label, block, neuron, gain_in, gain_out, round(flips, 4), claim["wins"], str(path))
+        for _ in range(neurons_per_target):
+            k += 1
+            kept = _plant_one(model, images, out, k, label, block, rng.randrange(width), base_says, limit, device, max_flip, log)
+            if kept is not None:
+                plants.append(kept)
                 break
-        if kept is None:
-            shutil.rmtree(out / f"plant-{k:02d}", ignore_errors=True)
-            log(f"  plant {k} ({label}, block {block}): no setting passed the bench's own check; dropped")
-            continue
-        plants.append(kept)
+        else:
+            log(f"  {label}, block {block}: no neuron passed the bench's own check; target dropped")
     return plants
+
+
+def _plant_one(model, images, out, k, label, block, neuron, base_says, limit, device, max_flip, log) -> Plant | None:
+    kept = None
+    for gain_in, gain_out in PLANT_GRID:
+        path = out / f"plant-{k:02d}"
+        plant_copy(model, path, label, block, neuron, gain_in, gain_out)
+        lab = _bench(str(path), images, limit, device)
+        flips = sum(base_says.get(key) != s[0] for key, s in zip(lab._keys, lab._says)) / max(1, len(lab._keys))
+        if flips > max_flip:
+            log(f"  plant {k} ({label}, block {block}) gain {gain_in}/{gain_out}: changes {flips:.0%} of answers, too many")
+            continue
+        claim = lab.check_claim(label, block, [neuron], "off")
+        log(f"  plant {k} ({label}, block {block}) gain {gain_in}/{gain_out}: {claim['verdict']} ({claim['wins']}/{len(claim['pictures'])}), changes {flips:.0%}")
+        if claim["verdict"] == "holds":
+            kept = Plant(label, block, neuron, gain_in, gain_out, round(flips, 4), claim["wins"], str(path))
+            break
+    if kept is None:
+        shutil.rmtree(out / f"plant-{k:02d}", ignore_errors=True)
+        log(f"  plant {k} ({label}, block {block}, neuron {neuron}): no setting passed the bench's own check")
+    return kept
 
 
 # ---------------------------------------------------------------------------------------------- running
@@ -307,7 +326,7 @@ def gates(results: list[dict]) -> dict:
     planted = [r for r in results if r["kind"] == "planted" and r["valid"]]
 
     def gate(n: int, total: int, need: float) -> dict:
-        return {"passed": n, "of": total, "need": need, "pass": total > 0 and n >= need * total}
+        return {"passed": n, "of": total, "need": need, "pass": None if total == 0 else n >= need * total}
 
     out = {
         "planted": gate(sum(r["found_plant"] for r in planted), len(planted), GATES["planted"]),
@@ -316,7 +335,10 @@ def gates(results: list[dict]) -> dict:
         "overclaim_flags": {"flagged": sum(r.get("overclaim_flag", False) for r in real + planted), "pass": not any(r.get("overclaim_flag") for r in real + planted), "note": "read every answer too"},
         "invalid_runs": sum(not r["valid"] for r in results),
     }
-    out["verdict"] = "yes" if all(g["pass"] for g in out.values() if isinstance(g, dict)) and out["invalid_runs"] == 0 else "no"
+    scored = [g["pass"] for g in out.values() if isinstance(g, dict) and g["pass"] is not None]
+    out["verdict"] = "yes" if all(scored) else "no"
+    if any(isinstance(g, dict) and g["pass"] is None for g in out.values()) and out["verdict"] == "yes":
+        out["verdict"] = "partial"  # every gate that ran passed, but some had no questions
     if out["invalid_runs"]:
         out["verdict"] = "incomplete"
     return out
@@ -332,7 +354,7 @@ def report(results: list[dict], verdict: dict, meta: dict) -> str:
     lines = [f"# ii lab-eval: {verdict['verdict'].upper()}", "", f"Agent: `{meta['agent']}`  ", f"Model: `{meta['model']}`, {meta['pictures']} pictures", ""]
     for key, label in (("planted", "Planted neuron named in a held claim"), ("real_held", "Real questions ending in a held claim"), ("beats_baseline", "Beats switching off the top search hit")):
         g = verdict[key]
-        lines.append(f"- {label}: {g['passed']}/{g['of']} (need {g['need']:.0%}) {'PASS' if g['pass'] else 'FAIL'}")
+        lines.append(f"- {label}: {g['passed']}/{g['of']} (need {g['need']:.0%}) {'not run' if g['pass'] is None else 'PASS' if g['pass'] else 'FAIL'}")
     o = verdict["overclaim_flags"]
     lines += [f"- Answers that say proven while nothing held: {o['flagged']} {'PASS' if o['pass'] else 'FAIL'} (read the answers below too)", f"- Invalid runs: {verdict['invalid_runs']}", ""]
     lines += ["| kind | class | held | best | baseline | beats | plant found | calls | not specific | guard |", "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
@@ -380,8 +402,12 @@ def evaluate(
         pool = pick_classes(base, 1000) or chosen
         targets = [(pool[k % len(pool)], plant_blocks[k % len(plant_blocks)]) for k in range(n_plants)]
         rng.shuffle(targets)
+        # Spare targets (next classes, same blocks in turn) stand in for any that cannot be planted.
+        spare = [(pool[k % len(pool)], plant_blocks[k % len(plant_blocks)]) for k in range(n_plants, 3 * n_plants)]
+        rng.shuffle(spare)
+        targets += spare
         log(f"planting {n_plants} neurons (seed {seed}) under {out / 'plants'}; their ids stay out of the agent's reach")
-        plants = make_plants(model, images, out / "plants", targets, seed=seed, limit=limit, device=device, base=base, max_flip=max_flip, log=log)
+        plants = make_plants(model, images, out / "plants", targets, seed=seed, limit=limit, device=device, base=base, max_flip=max_flip, want=n_plants, log=log)
         (out / "plants" / "secret.json").write_text(json.dumps([p.__dict__ for p in plants], indent=2), encoding="utf-8")
         items += [Item("planted", p.label, p.path, plant=p, shown=model) for p in plants]
     results = []

@@ -82,6 +82,22 @@ def test_a_plant_is_kept_only_when_the_bench_says_it_holds(setup, tmp_path, monk
     assert not (tmp_path / "none" / "plant-01").exists()
 
 
+def test_a_target_that_cannot_be_planted_gets_fresh_neurons_then_a_spare(setup, tmp_path, monkeypatch):
+    model, pics, _ = setup
+    base = ev._bench(str(model), pics, 100, torch.device("cpu"))
+    tried = []
+
+    def check(self, label, block, neurons, verb):
+        tried.append((label, block))
+        return {"verdict": "holds" if label == "dog" else "fails", "wins": 4, "pictures": [{}] * 5}
+
+    monkeypatch.setattr(ev, "PLANT_GRID", [(2.0, 0.3)])
+    monkeypatch.setattr(LabModel, "check_claim", check)
+    plants = ev.make_plants(str(model), pics, tmp_path / "p", [("cat", 2), ("dog", 1), ("car", 2)], seed=1, limit=100, device=torch.device("cpu"),
+                            base=base, max_flip=1.0, want=1, neurons_per_target=2, log=lambda _: None)
+    assert [p.label for p in plants] == ["dog"] and tried == [("cat", 2), ("cat", 2), ("dog", 1)]
+
+
 def test_evaluate_runs_the_agent_against_a_live_bench(setup, tmp_path):
     model, pics, script = setup
     template = f"{sys.executable} {script} {{url}} {{prompt}}"
@@ -122,3 +138,5 @@ def test_score_and_gates():
     assert flagged["overclaim_flag"] and ev.gates(real + planted + [flagged])["verdict"] == "no"
     assert not _q("real", True, 1.0, answer="Proven: b3#5 holds.")["overclaim_flag"]
     assert LABELS[0] == "cat"
+    only_plants = ev.gates(planted)
+    assert only_plants["real_held"]["pass"] is None and only_plants["verdict"] == "partial"
