@@ -244,6 +244,13 @@ claude mcp add ii-lab -- uv run ii lab-mcp          # once, in this repo
 
 Then ask Claude Code a question such as "what makes it call this a tabby? prove it". `ii lab-mcp` gives the agent the bench's actions as tools (list and open pictures, find neurons, open a neuron's card, run an experiment against the 20 random sets, claim, finish). Every call shows on the bench page as it happens: the question at the top, a card per step (click one to go back to it and carry on by hand), and a card per claim. The agent cannot decide that something is shown. `claim` hands the edit to the bench, which checks it on held-out pictures from `--images` that the agent can neither open nor see on a card (about half the folder, the same half every time). An `off` claim ("these neurons are needed for tabby") is tried on held-out pictures the model calls tabby, an `up` claim ("these push toward tabby") on held-out pictures of other classes, and it holds when at least 4 of 5 pictures beat all 20 random sets. An `off` claim must also be specific: the bench runs the same edit on held-out pictures of other classes, and if their own answers fall more than half as much, or the neurons beat the random sets on most of those pictures too, the verdict is "not specific" (needed for answers in general, not for tabby). Each question gets 40 calls and 3 claims. It runs on your own Claude plan, with no API key and nothing in the cloud. Still exploration, never evidence.
 
+To test an agent on the bench, `ii lab-eval` asks it a fixed set of questions and grades the answers. It asks what makes the model say each of 10 classes, and asks the same on 10 copies of the model, each with one neuron planted to detect a class (the bench must confirm that each plant holds before it is used, and the agent never sees its id). The run says yes only if the agent names at least 8 of the 10 planted neurons in a held claim, ends 6 of the 10 real questions in a held claim, and beats switching off the top search hit on 6 of them. No answer may call something proven when nothing held. `--agent` is any command line that can load an MCP server: it is run once per question from an empty folder, with `{prompt}` and `{mcp_config}` filled in. Confining the agent to the bench's tools is up to that command line.
+
+```bash
+uv run ii lab-eval --images ~/Pictures/some-folder \
+  --agent 'claude -p {prompt} --mcp-config {mcp_config} --strict-mcp-config --allowedTools mcp__ii-lab'
+```
+
 ## Layout
 
 | Path | What it is |

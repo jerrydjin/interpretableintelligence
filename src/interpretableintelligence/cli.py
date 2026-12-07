@@ -1952,6 +1952,57 @@ def lab_mcp_cmd(
     serve(url)
 
 
+@app.command("lab-eval")
+def lab_eval_cmd(
+    agent: Annotated[
+        str,
+        typer.Option(
+            "--agent",
+            help="The agent's command line, run once per question from an empty folder. {prompt}, {mcp_config} (an MCP config naming ii lab-mcp), {url} and {workdir} are filled in.",
+        ),
+    ],
+    images: Annotated[Path, typer.Option("--images", help="Folder of pictures; about half are held out to check claims.")],
+    out: Annotated[Path, typer.Option("--out", help="Where results, trails and planted copies go.")] = Path("runs/lab-eval"),
+    model: Annotated[str, typer.Option("--model", help="A Hugging Face image classifier (owner/name) or its folder.")] = "facebook/deit-tiny-patch16-224",
+    label: Annotated[list[str] | None, typer.Option("--class", help="A real question's class (repeatable). Default: the classes with the most held-out pictures.")] = None,
+    n_real: Annotated[int, typer.Option("--real", min=0, help="Real questions when --class is not given.")] = 10,
+    plants: Annotated[int, typer.Option("--plants", min=0, help="Planted neurons (one model copy and one question each).")] = 10,
+    plant_blocks: Annotated[str, typer.Option("--plant-blocks", help="Blocks (1-based, comma-separated) to plant in, in turn.")] = "3,5,7,9,11",
+    seed: Annotated[int, typer.Option("--seed", help="Picks the planted neurons and their classes.")] = 0,
+    max_images: Annotated[int, typer.Option("--max-images", min=1, help="Most pictures to index from --images.")] = 500,
+    timeout: Annotated[float, typer.Option("--timeout", min=1, help="Seconds each agent run may take.")] = 1800,
+) -> None:
+    """Does an AI agent on the bench find real, specific neurons? A fixed yes/no test of ii lab-mcp.
+
+    Asks the agent what makes the model say each class, and the same on copies of the model with one
+    neuron planted to detect a class (ids kept from the agent). Gates: at least 8 of 10 plants named in
+    a held claim, 6 of 10 real questions held, 6 of 10 beating a one-click baseline (switch off the top
+    search hit), and no answer saying proven when nothing held. Confining the agent to the bench's tools
+    is up to its command line. Writes results.json and results.md. Exploration of the tool, never evidence.
+    """
+    from interpretableintelligence.device import pick_device
+    from interpretableintelligence.lab.engine import LabLoadError
+    from interpretableintelligence.lab.evaluate import evaluate
+
+    if "{prompt}" not in agent:
+        typer.echo("error: --agent must contain {prompt}", err=True)
+        raise typer.Exit(code=2)
+    try:
+        blocks = [int(b) for b in plant_blocks.split(",") if b.strip()]
+    except ValueError as exc:
+        typer.echo("error: --plant-blocks takes block numbers such as 3,5,7", err=True)
+        raise typer.Exit(code=2) from exc
+    try:
+        verdict = evaluate(
+            model, images, out, agent, classes=label or None, n_real=n_real, plant_blocks=blocks or [1], n_plants=plants,
+            seed=seed, limit=max_images, timeout=timeout, device=pick_device(), log=typer.echo,
+        )
+    except (LabLoadError, ValueError, OSError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"{verdict['verdict'].upper()}: see {out / 'results.md'}")
+
+
 @app.command("serve-live")
 def serve_live_cmd(
     packs: Annotated[Path, typer.Option("--packs", help="Directory of live packs (each with pack.json and sae.safetensors).")] = LIVE_DIR / "packs",
