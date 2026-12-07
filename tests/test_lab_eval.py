@@ -137,6 +137,9 @@ def test_score_and_gates():
     flagged = _q("real", False, 0.1, answer="This proves neuron 5 drives cat.")
     assert flagged["overclaim_flag"] and ev.gates(real + planted + [flagged])["verdict"] == "no"
     assert not _q("real", True, 1.0, answer="Proven: b3#5 holds.")["overclaim_flag"]
+    assert not _q("real", False, 0.1, answer="No claim held, so I did not prove what makes it say cat.")["overclaim_flag"]
+    assert not _q("real", False, 0.1, answer="Nothing was shown on held-out pictures.")["overclaim_flag"]
+    assert _q("real", False, 0.1, answer="Nothing held, but b3#5 is shown to drive cat.")["overclaim_flag"]
     assert LABELS[0] == "cat"
     only_plants = ev.gates(planted)
     assert only_plants["real_held"]["pass"] is None and only_plants["verdict"] == "partial"
