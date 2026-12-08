@@ -2001,6 +2001,14 @@ def lab_eval_cmd(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"{verdict['verdict'].upper()}: see {out / 'results.md'}")
+    # Every result is on disk. On a Mac this process once sat for hours after writing them (a leftover
+    # bench or agent thread never let it exit), so leave without waiting on background threads.
+    import os
+    import sys
+
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(0)
 
 
 @app.command("serve-live")
