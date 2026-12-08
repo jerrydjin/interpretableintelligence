@@ -34,7 +34,7 @@ def _css_refs(text: str) -> list[str]:
 
 
 def _resolve(page: Path, ref: str) -> Path | None:
-    if ref.startswith(SKIP_PREFIXES) or ref.startswith(("http://", "https://")):
+    if ref.startswith(SKIP_PREFIXES) or ref.startswith(("http://", "https://", "/_vercel/")):
         return None
     if ref.startswith("/"):
         return ROOT / ref.lstrip("/")
@@ -112,6 +112,18 @@ def test_every_page_shares_one_header_and_one_stylesheet():
         assert "demo.css" not in page and "static/style.css" not in page, name
     assert not (ROOT / "static" / "demo.css").exists()
     assert not (ROOT / "static" / "style.css").exists()
+
+
+def test_every_page_loads_vercel_analytics_once():
+    from interpretableintelligence.export_site import ANALYTICS
+
+    for path in ROOT.rglob("*.html"):
+        page = path.read_text(encoding="utf-8")
+        if 'http-equiv="refresh"' in page:
+            continue
+        assert page.count('src="/_vercel/insights/script.js"') == 1, path
+        head = page.split("</head>", 1)[0]
+        assert ANALYTICS in head, path
 
 
 def test_cut_pages_forward_to_where_they_went():
