@@ -18,6 +18,7 @@ The Python server in ``view.py`` is still used when:
 * no binary can be found, built or downloaded (``ServerNotFound``; for example Windows or an Intel Mac),
 * the run's clips are video files: the binary does not yet decode video frames (thumbnails) or
   transcode avi/mov/mkv, so the Python viewer serves those runs until it does, or
+* the binary does not start (the reason is logged), or
 * ``II_VIEWER=python`` is set.
 
 Engineering side of the line (AGENTS.md): this module starts a program and relays steering requests
@@ -48,6 +49,10 @@ _START_TIMEOUT_S = 60.0
 
 class ViewerError(OSError):
     """The viewer could not start (a bad run folder, a port in use, a binary that exited)."""
+
+
+class BinaryBroken(ViewerError):
+    """The binary itself would not run (a missing shared library, a bad executable): the Python server takes over."""
 
 
 # --- the steering service -----------------------------------------------------------------------
@@ -312,14 +317,20 @@ def start_viewer(
         try:
             binary = server_bin.find_server()
         except server_bin.ServerNotFound as exc:
-            reason = f"no viewer binary ({exc})"
+            reason = f"no viewer binary ({_first_line(str(exc))})"
         else:
-            viewer = _start_rust(binary, run_dir, clips_dir, host, port, steerer, live)
-            videos = _video_clips(viewer.url)
-            if not videos:
-                return viewer
-            viewer.close()
-            reason = f"{len(videos)} clip(s) are video files, which the Rust viewer does not decode yet"
+            try:
+                viewer = _start_rust(binary, run_dir, clips_dir, host, port, steerer, live)
+            except BinaryBroken as exc:
+                # A binary that will not start (for example a local build missing its DuckDB library)
+                # must not stop the run: the Python server shows the same pages.
+                reason = f"the viewer binary did not start ({_first_line(str(exc))})"
+            else:
+                videos = _video_clips(viewer.url)
+                if not videos:
+                    return viewer
+                viewer.close()
+                reason = f"{len(videos)} clip(s) are video files, which the Rust viewer does not decode yet"
     say(f"viewer: using the Python server: {reason}")
     return _start_python(run_dir, clips_dir, host, port, steerer, live, model)
 
@@ -329,6 +340,11 @@ def open_in_browser(url: str) -> None:
         webbrowser.open(url)
     except OSError:
         pass
+
+
+def _first_line(text: str) -> str:
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[0] if lines else text
 
 
 def _rust_unavailable_reason() -> str | None:
@@ -365,11 +381,13 @@ def _start_rust(binary: Path, run_dir: Path, clips_dir: Path | None, host: str, 
             encoding="utf-8",
             errors="replace",
         )
-    except BaseException:
+    except BaseException as exc:
         if service is not None:
             service.close()
         if scratch is not None:
             scratch.cleanup()
+        if isinstance(exc, OSError):
+            raise BinaryBroken(f"could not run {binary}: {exc}") from exc
         raise
     tail: deque[str] = deque(maxlen=40)
     first: list[str] = []
@@ -399,8 +417,10 @@ def _start_rust(binary: Path, run_dir: Path, clips_dir: Path | None, host: str, 
             scratch.cleanup()
         time.sleep(0.05)
         detail = "\n".join(item for item in tail if item) or "it printed nothing"
-        message = detail.removeprefix("error: ") if detail.startswith("error: ") else detail
-        raise ViewerError(f"the viewer did not start: {message}")
+        if detail.startswith("error: "):
+            # The server's own refusal (a bad run folder, say): the Python server would refuse too.
+            raise ViewerError(f"the viewer did not start: {detail.removeprefix('error: ')}")
+        raise BinaryBroken(f"the viewer did not start: {detail}")
     url = "http://" + line.split("http://", 1)[1].strip().rstrip("/") + "/"
     viewer = RustViewer(proc, url, service, status, scratch)
     try:
