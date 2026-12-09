@@ -314,13 +314,13 @@ def output_sensitivity_effects(
                 ]
             )
     # The float64 sums run on the CPU: MPS has no float64, and this crashed scoring on a Mac's GPU.
-    feats = features.detach().to("cpu", torch.float64)
-    grads = grads.detach().to("cpu", torch.float64)  # [probes, tokens, n_features]
+    feats = features.detach().to("cpu").to(torch.float64)
+    grads = grads.detach().to("cpu").to(torch.float64)  # [probes, tokens, n_features]
     per_probe = (feats.unsqueeze(0) * grads).sum(dim=1)  # [probes, n_features]
     rms = per_probe.pow(2).mean(dim=0).sqrt()
     weight = (grads * per_probe.unsqueeze(1)).mean(dim=0)  # [tokens, n_features]
     share = feats * weight / torch.where(rms > 0, rms, torch.ones_like(rms))
-    return share.to(features.device, torch.float32).reshape(t, h, w, -1)
+    return share.to(torch.float32).to(features.device).reshape(t, h, w, -1)  # cast on the CPU first: MPS cannot hold float64
 
 
 def top_examples(values: np.ndarray, tokens: list[Token], k: int = TOP_K_EXAMPLES) -> tuple[list[dict], int]:

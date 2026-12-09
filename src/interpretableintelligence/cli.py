@@ -412,9 +412,26 @@ def run(
     except RemoteSetupError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
-    except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
-        typer.echo(f"error: {exc}", err=True)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, ImportError) as exc:
+        typer.echo(f"error: {exc}{_where(exc)}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+def _where(exc: BaseException) -> str:
+    """`` (at file.py:123)`` for the innermost frame, so a one-line error still says where it came from.
+
+    ``II_DEBUG=1`` prints the whole traceback instead."""
+    import os
+    import traceback
+
+    if os.environ.get("II_DEBUG"):
+        traceback.print_exception(exc)
+        return ""
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return ""
+    last = frames[-1]
+    return f" (at {Path(last.filename).name}:{last.lineno}; II_DEBUG=1 shows the full traceback)"
 
 
 @app.command("cache")
