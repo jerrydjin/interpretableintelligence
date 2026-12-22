@@ -114,7 +114,10 @@ def generate_clips_cmd(
 @app.command("get-clips")
 def get_clips_cmd(
     out: Annotated[Path, typer.Option("--out", help="Directory to write the clips into.")] = Path("clips/droid"),
-    n: Annotated[int, typer.Option("--n", min=1, max=100, help="Number of clips, one per robot episode. `ii run` needs at least 20.")] = 100,
+    n: Annotated[
+        int | None,
+        typer.Option("--n", min=1, max=100, help="Number of clips, one per robot episode (default 100; 30 with --dataset). `ii run` needs at least 20."),
+    ] = None,
     seconds: Annotated[float, typer.Option("--seconds", min=0.5, help="Length of each clip.")] = 4.0,
     with_states: Annotated[
         bool,
@@ -123,14 +126,32 @@ def get_clips_cmd(
             help="Also save each clip's per-frame arm pose as <clip>.states.npy (for `ii action-effects`).",
         ),
     ] = False,
+    dataset: Annotated[
+        str | None,
+        typer.Option(
+            "--dataset",
+            help="Instead of DROID: whole episodes of a LeRobot dataset (e.g. lerobot/pusht), one clip per episode, "
+            "for `ii run lerobot` with a policy trained on it. Needs LeRobot 0.7.",
+        ),
+    ] = None,
+    camera: Annotated[
+        str | None,
+        typer.Option("--camera", help="--dataset: the camera to save (default the dataset's first)."),
+    ] = None,
 ) -> None:
     """Download real robot video to try a real model on: short clips from DROID (MIT licence).
 
     One 175 MB download, cached after the first time. Each clip is cut from the middle of a robot
-    episode in a real kitchen or office and saved as an mp4.
+    episode in a real kitchen or office and saved as an mp4. With --dataset, whole episodes of a
+    LeRobot dataset instead, to run a robot policy on its own episodes.
     """
     from interpretableintelligence.first_run import cli_command
     from interpretableintelligence.sample_clips import DATASET, LICENSE, fetch_droid_clips
+
+    if dataset is not None:
+        _get_lerobot_episodes(dataset, out, n or 30, camera)
+        return
+    n = n or 100
 
     try:
         entries = fetch_droid_clips(out, n=n, seconds=seconds, say=typer.echo, with_states=with_states)
@@ -176,6 +197,14 @@ def _adapter_name(adapter: str, model: str | None, blocks: str | None, tiny: boo
         if model and Path(model).expanduser().is_dir():
             model = str(Path(model).expanduser().resolve())
         return groot_spec(model, tiny=tiny)
+    if adapter == "lerobot":
+        from interpretableintelligence.adapters.lerobot import make_spec as lerobot_spec
+
+        if not model:
+            raise ValueError("the lerobot adapter needs --model, e.g. --model lerobot/diffusion_pusht")
+        if Path(model).expanduser().is_dir():
+            model = str(Path(model).expanduser().resolve())
+        return lerobot_spec(model, blocks)
     if adapter == "hf":
         from interpretableintelligence.adapters.hf import make_spec
 
@@ -186,7 +215,7 @@ def _adapter_name(adapter: str, model: str | None, blocks: str | None, tiny: boo
             model = str(local.resolve())  # explain and the playground reload it from any cwd
         return make_spec(model, blocks)
     if model or blocks:
-        raise ValueError("--model and --blocks only apply to the hf and groot adapters")
+        raise ValueError("--model and --blocks only apply to the hf, lerobot and groot adapters")
     return adapter
 
 
@@ -199,14 +228,43 @@ def _default_layer(adapter: str) -> int:
         from interpretableintelligence.adapters.hf import middle_block
 
         return middle_block(adapter)
+    if adapter.startswith("lerobot:"):
+        from interpretableintelligence.adapters.lerobot import default_layer
+
+        return default_layer(adapter)
     return DEFAULT_LAYER
+
+
+def _get_lerobot_episodes(dataset: str, out: Path, n: int, camera: str | None) -> None:
+    from interpretableintelligence.adapters.lerobot import fetch_episodes
+    from interpretableintelligence.first_run import cli_command
+
+    if out == Path("clips/droid"):
+        out = Path("clips") / dataset.rsplit("/", 1)[-1]
+    typer.echo(f"writing {n} episodes of {dataset} to {out}")
+    try:
+        entries = fetch_episodes(dataset, out, n=n, camera=camera, say=typer.echo)
+    except (ValueError, RuntimeError, OSError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    ii = cli_command()
+    typer.echo(f"wrote {len(entries)} episodes ({entries[0]['camera']}) to {out}")
+    if len(entries) < MIN_CLIPS:
+        typer.echo(f"Note: `{ii} run` needs at least {MIN_CLIPS} clips. Run this again with --n {MIN_CLIPS} or more first.")
+    typer.echo("")
+    typer.echo("Next, find the features a policy trained on this dataset uses, for example:")
+    policy = "lerobot/diffusion_pusht" if dataset == "lerobot/pusht" else "<policy id>"
+    typer.echo(f"  {ii} run lerobot --model {policy} --clips {out} --out runs/{out.name} --no-score --steer")
 
 
 @app.command()
 def run(
     adapter: Annotated[
         str,
-        typer.Argument(help="Adapter: fake, vjepa2, hf (any Hugging Face vision model; pass --model), or groot (NVIDIA GR00T N1.7)."),
+        typer.Argument(
+            help="Adapter: fake, vjepa2, hf (any Hugging Face vision model; pass --model), "
+            "lerobot (a LeRobot diffusion or ACT robot policy on its own episodes; pass --model), or groot (NVIDIA GR00T N1.7)."
+        ),
     ],
     clips: Annotated[Path, typer.Option("--clips", file_okay=False, help="Clip directory (at least 20 clips).")],
     out: Annotated[Path, typer.Option("--out", help="Run folder, e.g. runs/demo.")],
@@ -215,16 +273,21 @@ def run(
         typer.Option(
             "--model",
             help="hf: Hugging Face model id or local directory, e.g. facebook/dinov2-small. "
+            "lerobot: policy id, e.g. lerobot/diffusion_pusht. "
             "groot: LeRobot GR00T checkpoint (default nvidia/gr00t17-lerobot-libero_10-640).",
         ),
     ] = None,
     blocks: Annotated[
         str | None,
-        typer.Option("--blocks", help="hf only: dotted path to the transformer block list, when auto-detection picks the wrong one."),
+        typer.Option(
+            "--blocks",
+            help="hf: dotted path to the transformer block list, when auto-detection picks the wrong one. "
+            "lerobot: dotted path to the module whose children --layer counts (default: the image encoder's backbone).",
+        ),
     ] = None,
     layer: Annotated[
         int | None,
-        typer.Option("--layer", min=0, help=f"Layer to instrument. Default {DEFAULT_LAYER}; for hf, the middle block; for groot, DiT block 5."),
+        typer.Option("--layer", min=0, help=f"Layer to instrument. Default {DEFAULT_LAYER}; for hf, the middle block; for lerobot, the deepest backbone stage with a 6x6+ map; for groot, DiT block 5."),
     ] = None,
     seed: Annotated[int, typer.Option("--seed", help="Split, SAE, and random-feature seed.")] = DEFAULT_SEED,
     heldout_frac: Annotated[

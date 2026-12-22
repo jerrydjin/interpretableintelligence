@@ -158,12 +158,12 @@ def format_report(report: dict) -> str:
 
 def sae_dictionary_size(adapter_name: str, d_model: int, requested: int | None = None) -> int:
     """SAE width. ``fake`` and ``vjepa2`` keep the 12-feature acceptance dictionary;
-    a real model behind ``hf`` gets ``HF_SAE_EXPANSION`` features per activation dimension."""
+    a real model behind ``hf`` or ``lerobot`` gets ``HF_SAE_EXPANSION`` features per activation dimension."""
     if requested is not None:
         if int(requested) < 1:
             raise ValueError(f"--sae-features must be >= 1, got {requested}")
         return int(requested)
-    if adapter_name.startswith("hf:"):
+    if adapter_name.startswith(("hf:", "lerobot:")):
         return HF_SAE_EXPANSION * int(d_model)
     return SAEConfig(d_model=int(d_model)).n_features
 
@@ -178,7 +178,7 @@ def sae_config_for(adapter_name: str, d_model: int, seed: int, requested: int | 
     TopK fixes sparsity directly and needs neither term.
     """
     n_features = sae_dictionary_size(adapter_name, d_model, requested)
-    if not adapter_name.startswith("hf:") and n_features <= SCORE_ALL_MAX_FEATURES:
+    if not adapter_name.startswith(("hf:", "lerobot:")) and n_features <= SCORE_ALL_MAX_FEATURES:
         return SAEConfig(d_model=int(d_model), n_features=n_features, seed=int(seed))
     return SAEConfig(
         d_model=int(d_model),
@@ -1706,14 +1706,14 @@ def _wait_health(url: str) -> dict:
 def concept_labelling(adapter_name: str, tiny: bool = False) -> str | None:
     """How a real model's features get CLIP concept labels.
 
-    ``"dense"``: per-patch concept maps (``hf`` and ``vjepa2``, whose tokens
-    are image patches). ``"window"``: one whole-frame score per window
+    ``"dense"``: per-patch concept maps (``hf``, ``lerobot`` and ``vjepa2``, whose
+    tokens are image patches). ``"window"``: one whole-frame score per window
     (``groot``, whose tokens are state and action steps). ``None``: the fake
     adapter's planted cues, or no labels for a random stand-in.
     """
     if tiny:
         return None
-    if adapter_name.startswith("hf:") or adapter_name == "vjepa2":
+    if adapter_name.startswith(("hf:", "lerobot:")) or adapter_name == "vjepa2":
         return "dense"
     if adapter_name.startswith("groot:") and adapter_name != "groot:tiny":
         return "window"
