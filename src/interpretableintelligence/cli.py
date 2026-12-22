@@ -1604,6 +1604,54 @@ def gripper_sae_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("check-policy")
+def check_policy_cmd(
+    policy: Annotated[str, typer.Argument(help="A LeRobot policy: a Hugging Face id or a local folder.")],
+    dataset: Annotated[str, typer.Option("--dataset", help="LeRobot dataset with the robot's recorded episodes.")],
+    out: Annotated[Path, typer.Option("--out", help="Directory for index.html and check_policy.json.")] = Path("runs/check-policy"),
+    root: Annotated[Path | None, typer.Option("--root", help="Local copy of the dataset.")] = None,
+    rename: Annotated[list[str] | None, typer.Option("--rename", help="dataset_name=policy_name, when a camera has another name. Repeatable.")] = None,
+    episodes: Annotated[int, typer.Option("--episodes", min=2, help="Episodes to take frames from, spread over the dataset.")] = 16,
+    per_episode: Annotated[int, typer.Option("--per-episode", min=1, help="Frames per episode.")] = 2,
+    batch: Annotated[int, typer.Option("--batch", min=1, help="Frames per forward pass.")] = 16,
+    blank: Annotated[list[str] | None, typer.Option("--blank", help="Make the policy ignore this input first, to see that the check notices. Repeatable.")] = None,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for frames, swaps and the policy's sampling noise.")] = 0,
+) -> None:
+    """What does a robot policy actually use? One page, from episodes you already recorded, no robot needed.
+
+    Swaps each camera, the arm state and the instruction with another episode's and measures how far the actions
+    move; covers the picture square by square; and checks the setup (missing inputs, wrong normalisation, actions
+    out of range). It measures actions on recorded frames, not success. Needs LeRobot 0.7.
+    """
+    from interpretableintelligence import policy_check as pc
+
+    try:
+        from interpretableintelligence.adapters.lerobot_check import LeRobotPolicy, load_states
+        from interpretableintelligence.device import pick_device
+
+        pairs = dict(_rename_pair(r) for r in rename or [])
+        model = LeRobotPolicy(policy, pick_device(), rename=pairs)
+        states, setup = load_states(model, dataset, root=str(root) if root else None, episodes=episodes, per_episode=per_episode,
+                                    seed=seed, say=typer.echo)
+        target = pc.Ignoring(model, blank) if blank else model
+        result = pc.run(target, states, out, setup=setup, name=policy, batch=batch, seed=seed, say=typer.echo)
+    except (ValueError, TypeError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(pc.headline(result))
+    for item in result["setup"]:
+        if not item["ok"]:
+            typer.echo(f"  ! {item['text']}")
+    typer.echo(f"wrote {out / 'index.html'}")
+
+
+def _rename_pair(text: str) -> tuple[str, str]:
+    source, sep, target = text.partition("=")
+    if not sep or not source or not target:
+        raise ValueError(f"--rename takes dataset_name=policy_name, got {text!r}")
+    return source, target
+
+
 @app.command("policy-features")
 def policy_features_cmd(
     out: Annotated[Path, typer.Option("--out", help="Directory for policy_features.json and the SAE.")],
