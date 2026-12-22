@@ -1289,6 +1289,71 @@ def novelty_trace_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("gripper-scale")
+def gripper_scale_cmd(
+    clips: Annotated[
+        Path,
+        typer.Option("--clips", exists=True, file_okay=False, help="Clips from `ii get-clips --with-states` (video plus arm poses)."),
+    ],
+    out: Annotated[Path, typer.Option("--out", help="Directory for gripper_scale.json.")],
+    models: Annotated[str, typer.Option("--models", help="RoboJEPA checkpoints, comma separated: a size, or size@thousands of steps (2b@50).")] = "22m,300m,2b",
+    code_dir: Annotated[Path | None, typer.Option("--code-dir", help="Checkout of github.com/facebookresearch/robo_jepa. Not needed with --tiny.")] = None,
+    vjepa2_dir: Annotated[Path | None, typer.Option("--vjepa2-dir", help="Checkout of github.com/facebookresearch/vjepa2 (the encoder's code).")] = None,
+    weights: Annotated[Path | None, typer.Option("--weights", help="Folder with Meta's checkpoints under their own file names (cooldown_2b_450k.pth.tar, vjepa2_1_vitG_384.pt).")] = None,
+    latents: Annotated[Path | None, typer.Option("--latents", help="Safetensors file to keep the encoded frames in, so more checkpoints can be scored without the encoder.")] = None,
+    control: Annotated[str, typer.Option("--control", help="Size to also score with untrained weights ('' for none).")] = "300m",
+    tiny: Annotated[bool, typer.Option("--tiny", help="Random CPU stand-ins (tests).")] = False,
+    max_clips: Annotated[int | None, typer.Option("--max-clips", min=1, help="Use only the first N clips.")] = None,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for the bootstrap and the untrained predictor.")] = 0,
+    bootstrap: Annotated[int, typer.Option("--bootstrap", min=1, help="Episode bootstrap resamples.")] = 2000,
+) -> None:
+    """When does a robot world model start to see its own gripper? (Offline, recorded DROID video.)
+
+    Runs `ii gripper-probe`'s gripper moments through several sizes or training steps of RoboJEPA, which all
+    share one frozen encoder, with an arm-direction check on each. The verdict rule is fixed in the code.
+    """
+    from functools import partial
+
+    from interpretableintelligence.adapters.robojepa import model as rj
+    from interpretableintelligence.adapters.vjepa2ac.model import tiny_world_model
+    from interpretableintelligence.device import pick_device
+    from interpretableintelligence.worldmodel import gripper_scale as gs
+    from interpretableintelligence.worldmodel.action_effects import TRAIN_FPS, load_trajectories
+
+    try:
+        if tiny:
+            encoder = partial(tiny_world_model, seed=seed)
+            predictors = [encoder, partial(tiny_world_model, seed=seed, action_tokens=range(8))]
+        else:
+            if code_dir is None or weights is None:
+                raise ValueError("--code-dir (a checkout of github.com/facebookresearch/robo_jepa) and --weights are required")
+            device = pick_device()
+            picks = sorted((rj.parse_checkpoint(m) for m in models.split(",") if m.strip()), key=lambda p: (rj.PARAMS[p[0]], p[1]))
+            files = [weights / rj.checkpoint_name(*p) for p in picks]
+            absent = [f.name for f in files if not f.is_file()]
+            if absent:
+                raise FileNotFoundError(f"not in {weights}: {', '.join(absent)} (download from {rj.WEIGHTS}/wm-<size>/)")
+            predictors = [partial(rj.load_predictor, *p, device, code_dir=code_dir, checkpoint=f) for p, f in zip(picks, files, strict=True)]
+            if control:
+                predictors.append(partial(rj.load_predictor, *rj.parse_checkpoint(control), device, code_dir=code_dir, random_predictor=True, seed=seed))
+
+            def encoder():
+                if vjepa2_dir is None:
+                    raise ValueError("--vjepa2-dir is required: a checkout of github.com/facebookresearch/vjepa2")
+                return rj.encoder_only(device, vjepa2_dir=vjepa2_dir, checkpoint=weights / rj.ENCODER_URL.rsplit("/", 1)[-1])
+
+        trajectories = load_trajectories(clips, max_clips=max_clips)
+        if not trajectories:
+            raise ValueError(f"no usable clips in {clips}")
+        result = gs.run_gripper_scale(encoder, predictors, trajectories, out, step_s=rj.STEP_S, fps=TRAIN_FPS, n_boot=bootstrap,
+                                      seed=seed, latents_file=latents, say=typer.echo)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"verdict: {result['verdict']}")
+    typer.echo(f"wrote {out}")
+
+
 @app.command("gripper-trace")
 def gripper_trace_cmd(
     clips: Annotated[
