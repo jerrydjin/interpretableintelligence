@@ -55,24 +55,12 @@ app = modal.App("ii-robojepa", image=image)
 @app.function(volumes={VOL: volume}, timeout=2400, cpu=2, memory=16384, max_containers=4)
 def fetch_weights(url: str, name: str, key: str) -> dict:
     """Download one of Meta's checkpoints and keep only ``key`` (drops optimizer state and unused networks)."""
-    import urllib.request
+    from interpretableintelligence.adapters.robojepa import model as rj
 
-    import torch
-
-    dest = Path(WEIGHTS, name)
-    if dest.is_file():
-        return {"name": name, "bytes": dest.stat().st_size, "cached": True}
     t0 = time.time()
-    raw = f"/tmp/{name}"
-    urllib.request.urlretrieve(url, raw)
-    state = torch.load(raw, map_location="cpu", mmap=True, weights_only=False)
-    keys = sorted(state)
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_suffix(".part")
-    torch.save({key: {k: v.clone() for k, v in state[key].items()}}, part)
-    part.rename(dest)
+    dest = rj.fetch_weights(url, Path(WEIGHTS, name), key)
     volume.commit()
-    return {"name": name, "raw_bytes": os.path.getsize(raw), "bytes": dest.stat().st_size, "keys": keys, "seconds": time.time() - t0}
+    return {"name": name, "bytes": dest.stat().st_size, "seconds": time.time() - t0}
 
 
 @app.function(volumes={VOL: volume}, gpu=GPU, timeout=int(MINUTES * 60), cpu=2, memory=24576)

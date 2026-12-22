@@ -1300,6 +1300,7 @@ def gripper_scale_cmd(
     code_dir: Annotated[Path | None, typer.Option("--code-dir", help="Checkout of github.com/facebookresearch/robo_jepa. Not needed with --tiny.")] = None,
     vjepa2_dir: Annotated[Path | None, typer.Option("--vjepa2-dir", help="Checkout of github.com/facebookresearch/vjepa2 (the encoder's code).")] = None,
     weights: Annotated[Path | None, typer.Option("--weights", help="Folder with Meta's checkpoints under their own file names (cooldown_2b_450k.pth.tar, vjepa2_1_vitG_384.pt).")] = None,
+    download: Annotated[bool, typer.Option("--download", help="Fetch missing checkpoints from Meta into --weights (CC BY-NC-SA 4.0), keeping only the weights this needs.")] = False,
     latents: Annotated[Path | None, typer.Option("--latents", help="Safetensors file to keep the encoded frames in, so more checkpoints can be scored without the encoder.")] = None,
     control: Annotated[str, typer.Option("--control", help="Size to also score with untrained weights ('' for none).")] = "300m",
     tiny: Annotated[bool, typer.Option("--tiny", help="Random CPU stand-ins (tests).")] = False,
@@ -1330,9 +1331,15 @@ def gripper_scale_cmd(
             device = pick_device()
             picks = sorted((rj.parse_checkpoint(m) for m in models.split(",") if m.strip()), key=lambda p: (rj.PARAMS[p[0]], p[1]))
             files = [weights / rj.checkpoint_name(*p) for p in picks]
+            encoder_file = weights / rj.ENCODER_URL.rsplit("/", 1)[-1]
+            if download:
+                for p, f in zip(picks, files, strict=True):
+                    rj.fetch_weights(rj.checkpoint_url(*p), f, "predictor", say=typer.echo)
+                if latents is None or not latents.exists():
+                    rj.fetch_weights(rj.ENCODER_URL, encoder_file, "target_encoder", say=typer.echo)
             absent = [f.name for f in files if not f.is_file()]
             if absent:
-                raise FileNotFoundError(f"not in {weights}: {', '.join(absent)} (download from {rj.WEIGHTS}/wm-<size>/)")
+                raise FileNotFoundError(f"not in {weights}: {', '.join(absent)} (add --download to fetch them)")
             predictors = [partial(rj.load_predictor, *p, device, code_dir=code_dir, checkpoint=f) for p, f in zip(picks, files, strict=True)]
             if control:
                 predictors.append(partial(rj.load_predictor, *rj.parse_checkpoint(control), device, code_dir=code_dir, random_predictor=True, seed=seed))
@@ -1340,7 +1347,7 @@ def gripper_scale_cmd(
             def encoder():
                 if vjepa2_dir is None:
                     raise ValueError("--vjepa2-dir is required: a checkout of github.com/facebookresearch/vjepa2")
-                return rj.encoder_only(device, vjepa2_dir=vjepa2_dir, checkpoint=weights / rj.ENCODER_URL.rsplit("/", 1)[-1])
+                return rj.encoder_only(device, vjepa2_dir=vjepa2_dir, checkpoint=encoder_file)
 
         trajectories = load_trajectories(clips, max_clips=max_clips)
         if not trajectories:

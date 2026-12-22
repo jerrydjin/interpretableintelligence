@@ -8,6 +8,7 @@ import sys
 import numpy as np
 import pytest
 import torch
+from test_action_effects import _clips_with_states
 from typer.testing import CliRunner
 
 from interpretableintelligence.adapters.robojepa import model as rj
@@ -15,8 +16,6 @@ from interpretableintelligence.adapters.vjepa2ac.model import ACWorldModel
 from interpretableintelligence.cli import app
 from interpretableintelligence.worldmodel import gripper_scale as gs
 from interpretableintelligence.worldmodel.action_effects import Trajectory
-
-from test_action_effects import _clips_with_states
 
 
 def _trajectories(n: int = 12) -> list[Trajectory]:
@@ -158,3 +157,11 @@ def test_load_predictor_from_a_checkout(tmp_path):
 def test_preprocess_resizes_the_whole_frame():
     x = rj.preprocess(np.zeros((2, 180, 320, 3), dtype=np.uint8))
     assert x.shape == (2, 3, 1, 240, 320)
+
+
+def test_fetch_keeps_only_the_weights_it_needs(tmp_path):
+    src = tmp_path / "meta.pth.tar"
+    torch.save({"predictor": {"w": torch.ones(2)}, "optimizer": {"m": torch.ones(1000)}}, src)
+    dest = rj.fetch_weights(src.as_uri(), tmp_path / "w" / "small.pt", "predictor", say=lambda _: None)
+    assert list(torch.load(dest)) == ["predictor"]
+    assert [p.name for p in dest.parent.iterdir()] == ["small.pt"]

@@ -21,8 +21,8 @@ from pathlib import Path
 
 import numpy as np
 import torch
-import torch.nn as nn
 import torch.nn.functional as F
+from torch import nn
 
 from interpretableintelligence.adapters.vjepa2ac.model import IMAGENET_MEAN, IMAGENET_STD, ACWorldModel
 
@@ -102,13 +102,21 @@ class RoboJepaModel(ACWorldModel):
     def grid(self) -> tuple[int, int]:
         return (self.frame[0] // self.patch, self.frame[1] // self.patch)
 
+    def _autocast(self):
+        """Half-precision weights still need autocast: Meta's rotary attention computes queries and keys in float32."""
+        return torch.autocast(self.device.type, dtype=self.dtype if self.dtype != torch.float32 else None,
+                              enabled=self.dtype != torch.float32)
+
     @torch.inference_mode()
     def encode_frames(self, frames: np.ndarray, prev: np.ndarray | None = None) -> torch.Tensor:
         if self.encoder is None:
             raise ValueError("this RoboJEPA model was loaded without its encoder")
         out = []
         for i in range(0, len(frames), self.encode_batch):
+            weights = next(self.encoder.parameters(), None)
             x = preprocess(frames[i : i + self.encode_batch], self.frame).to(self.device)
+            if weights is not None:
+                x = x.to(weights.dtype)
             with self._autocast():
                 h = self.encoder(x)
             out.append(F.layer_norm(h.float(), (h.shape[-1],)).cpu())
@@ -119,11 +127,12 @@ class RoboJepaModel(ACWorldModel):
         b = len(z)
         h, w = self.grid
         pad = (0, self.io_dim - actions.shape[-1])
+        dtype = next(self.predictor.parameters()).dtype
         with self._autocast():
             y = self.predictor(
-                z.reshape(b, 1, 1, h, w, -1),
-                F.pad(actions, pad).unsqueeze(1),
-                states=F.pad(states, pad).unsqueeze(1),
+                z.reshape(b, 1, 1, h, w, -1).to(dtype),
+                F.pad(actions, pad).unsqueeze(1).to(dtype),
+                states=F.pad(states, pad).unsqueeze(1).to(dtype),
                 view_map=torch.full((b, 1), self.view, dtype=torch.long, device=self.device),
                 embodiment_ids=torch.full((b,), self.embodiment, dtype=torch.long, device=self.device),
             )[0]
@@ -162,23 +171,61 @@ def _strip(sd: dict) -> dict:
 def load_encoder(device: torch.device | str, *, vjepa2_dir: Path | str, checkpoint: Path | str,
                  dtype: torch.dtype = torch.float32) -> nn.Module:
     """The frozen V-JEPA 2.1 ViT-G/384 encoder every RoboJEPA size shares."""
-    with _checkout(vjepa2_dir):
+    with _checkout(vjepa2_dir), _built_in(dtype):
         encoder, _ = torch.hub.load(str(vjepa2_dir), ENCODER_NAME, source="local", pretrained=False, verbose=False)
     state = torch.load(str(checkpoint), map_location="cpu", mmap=True, weights_only=False)
     encoder.load_state_dict(_strip(state["target_encoder"]), strict=True)
     return encoder.to(device=device, dtype=dtype).eval()
 
 
+def fetch_weights(url: str, dest: Path, key: str, say=print) -> Path:
+    """Download one of Meta's checkpoints to ``dest`` and keep only ``key`` (drops optimizer state and unused networks)."""
+    if dest.is_file():
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    raw = dest.with_name(dest.name + ".download")
+    part = dest.with_name(dest.name + ".part")
+    try:
+        say(f"     downloading {url}")
+        torch.hub.download_url_to_file(url, str(raw), progress=False)
+        state = torch.load(str(raw), map_location="cpu", mmap=True, weights_only=False)
+        torch.save({key: {k: v.clone() for k, v in state[key].items()}}, part)
+        del state
+        part.rename(dest)
+    finally:
+        raw.unlink(missing_ok=True)
+        part.unlink(missing_ok=True)
+    say(f"     kept {dest.stat().st_size / 1e9:.1f} GB in {dest}")
+    return dest
+
+
+def _weight_dtype(device: torch.device) -> torch.dtype:
+    """Half precision on Apple GPUs, where the 1.8B encoder and the 2B predictor in float32 are 7 to 8 GB each."""
+    return torch.float16 if device.type == "mps" else torch.float32
+
+
+@contextmanager
+def _built_in(dtype: torch.dtype):
+    """Create modules directly in ``dtype``: building the 1.8B encoder in float32 first would need twice the memory."""
+    before = torch.get_default_dtype()
+    torch.set_default_dtype(dtype)
+    try:
+        yield
+    finally:
+        torch.set_default_dtype(before)
+
+
 def encoder_only(device: torch.device | str, *, vjepa2_dir: Path | str, checkpoint: Path | str) -> RoboJepaModel:
     """The shared encoder with no predictor, to encode frames once. bfloat16 autocast on a GPU, as in Meta's eval."""
     device = torch.device(device)
-    return RoboJepaModel(encoder=load_encoder(device, vjepa2_dir=vjepa2_dir, checkpoint=checkpoint), predictor=nn.Identity(),
-                         device=device, dtype=torch.bfloat16 if device.type == "cuda" else torch.float32, name="robojepa-encoder")
+    return RoboJepaModel(encoder=load_encoder(device, vjepa2_dir=vjepa2_dir, checkpoint=checkpoint, dtype=_weight_dtype(device)), predictor=nn.Identity(),
+                         device=device, dtype=torch.bfloat16 if device.type == "cuda" else _weight_dtype(device), name="robojepa-encoder")
 
 
 def load_predictor(size: str, step: int, device: torch.device | str, *, code_dir: Path | str,
                    checkpoint: Path | str | None = None, random_predictor: bool = False, seed: int = 0,
-                   encoder: nn.Module | None = None, config: dict | None = None) -> RoboJepaModel:
+                   encoder: nn.Module | None = None, config: dict | None = None,
+                   dtype: torch.dtype | None = None) -> RoboJepaModel:
     """One predictor from Meta's checkout at ``code_dir``. ``random_predictor`` keeps the seeded initialisation."""
     device = torch.device(device)
     if config is None:
@@ -188,7 +235,8 @@ def load_predictor(size: str, step: int, device: torch.device | str, *, code_dir
     if not config.get("encoder_layernorm", True):
         raise ValueError("this RoboJEPA config was trained without the encoder layer norm")
     config.setdefault("encoder_layernorm", True)
-    with _checkout(code_dir):
+    dtype = _weight_dtype(device) if dtype is None else dtype
+    with _checkout(code_dir), _built_in(dtype):
         from app.robo_jepa.robo_jepa.models.predictor import vit_predictor  # type: ignore[import-not-found]
 
         torch.manual_seed(seed)
@@ -204,10 +252,10 @@ def load_predictor(size: str, step: int, device: torch.device | str, *, code_dir
         lost = sorted(trainable & set(missing))
         if lost or unexpected:
             raise ValueError(f"checkpoint does not fit wm-{size}: missing {lost[:5]}, unexpected {list(unexpected)[:5]}")
-    predictor.to(device=device, dtype=torch.float32).eval()
+    predictor.to(device=device, dtype=dtype).eval()
     name = f"robojepa-{size}@{step}k" + ("-random" if random_predictor else "")
     return RoboJepaModel(
-        encoder=encoder, predictor=predictor, device=device, name=name,
+        encoder=encoder, predictor=predictor, device=device, dtype=dtype, name=name,
         embodiment=list(config["embodiment_list"]).index(EMBODIMENT), io_dim=int(config["action_dim"]),
         frame=(config["grid_height"] * PATCH, config["grid_width"] * PATCH),
         info={"size": size, "step_k": step, "random_predictor": random_predictor,

@@ -19,6 +19,7 @@ upper end below ``SEES``; ``mixed`` otherwise. Offline, on recorded video; never
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import json
 from collections.abc import Callable, Iterable
@@ -121,6 +122,14 @@ def score(model: ACWorldModel, trajectories: list[Trajectory], items: list[dict]
     return records
 
 
+def _free() -> None:
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+    if torch.backends.mps.is_available():
+        torch.mps.empty_cache()
+
+
 def _mean(key: str) -> Callable[[list[dict]], float]:
     return lambda rs: float(np.mean([r[key] for r in rs])) if rs else float("nan")
 
@@ -177,8 +186,7 @@ def run_gripper_scale(encoder: Callable[[], ACWorldModel], predictors: Iterable[
         model = encoder()
         latents = encode(model, trajectories, items)
         del model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _free()
         if latents_file is not None:
             save_latents(Path(latents_file), latents, key)
     say(f"     {len(latents)} frames encoded")
@@ -192,8 +200,7 @@ def run_gripper_scale(encoder: Callable[[], ACWorldModel], predictors: Iterable[
         g, a = row["gripper"]["prefers_correct"], row["arm"]["prefers_correct"]
         say(f"     {model.name:26s} gripper {g['value']:.2f} [{g['lo']:.2f}, {g['hi']:.2f}]  arm {a['value']:.2f} [{a['lo']:.2f}, {a['hi']:.2f}]")
         del model
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        _free()
     real = [i for i, m in enumerate(models) if not m["info"].get("random_predictor")]
     result = {"schema": SCHEMA, "seed": seed, "n_boot": n_boot,
               "rules": {"sees": SEES, "min_arm_m": MIN_ARM_M, "grip_command": GRIP_MAX, "step_s": step_s, "fps": fps},
