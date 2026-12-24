@@ -24,6 +24,7 @@ from interpretableintelligence.adapters import get_adapter  # noqa: E402
 from interpretableintelligence.adapters.base import Clip  # noqa: E402
 from interpretableintelligence.adapters.lerobot import (  # noqa: E402
     LeRobotAdapter,
+    WINDOWS_PER_EPISODE,
     UnsupportedPolicy,
     default_layer,
     make_spec,
@@ -125,7 +126,9 @@ def test_capture_edit_and_controls(which, request) -> None:
     assert grid.t == 1 and min(grid.h, grid.w) >= 2
     clip = _clip()
     windows = adapter.windows(clip)
-    assert [w.start_frame for w in windows] == list(range(0, 12, adapter.bundle.chunk))
+    last = 12 - adapter.bundle.chunk
+    assert [w.start_frame for w in windows] == np.rint(np.linspace(0, last, WINDOWS_PER_EPISODE)).astype(int).tolist()
+    assert all(len(w.frames) == adapter.bundle.chunk for w in windows)
     window = windows[1]
     raw = adapter.raw_activations(clip, window)
     assert raw.shape == (1, grid.h, grid.w, adapter.d_model)
@@ -180,8 +183,11 @@ def test_unsupported_policy_type_is_a_clear_error(tmp_path, monkeypatch) -> None
         LeRobotAdapter("someone/pi0", 0, source=FakeEpisodes()).load()
 
 
-def _tiny_dataset(root: Path, episodes: int = 20, frames: int = 12) -> str:
-    """A local LeRobot dataset: a bright square that moves along the top of a 64 px frame."""
+def _tiny_dataset(root: Path, episodes: int = 20) -> str:
+    """A local LeRobot dataset: a bright square that moves along the top of a 64 px frame.
+
+    Episodes run 6 to 15 frames, uneven like real datasets (Push-T's run 49 to 205), so every clip must still
+    give the same windows."""
     from lerobot.datasets.lerobot_dataset import LeRobotDataset
 
     features = {
@@ -191,7 +197,7 @@ def _tiny_dataset(root: Path, episodes: int = 20, frames: int = 12) -> str:
     }
     ds = LeRobotDataset.create(repo_id="local/tiny", fps=10, features=features, root=root, use_videos=False)
     for episode in range(episodes):
-        for t in range(frames):
+        for t in range(6 + episode % 10):
             image = np.zeros((SIDE, SIDE, 3), np.uint8)
             x = (t * 3 + episode) % (SIDE - 8)
             image[10:18, x : x + 8] = 255
@@ -217,7 +223,7 @@ def test_episodes_to_a_scored_run(diffusion_dir, tmp_path, monkeypatch) -> None:
     repo = _tiny_dataset(root)
     clips = tmp_path / "clips"
     entries = fetch_episodes(repo, clips, n=20, root=str(root), say=lambda _line: None)
-    assert len(entries) == 20 and entries[0]["n_frames"] == 12
+    assert len(entries) == 20 and sorted({e["n_frames"] for e in entries}) == list(range(6, 16))
     assert len(list(clips.glob("*.mp4"))) == 20
     spec = make_spec(diffusion_dir)
     out = tmp_path / "run"

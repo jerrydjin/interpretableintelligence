@@ -16,8 +16,11 @@ What it hooks
     one token per cell; token outputs ``[N, L, D]`` need a square ``L``.
 
 Token grid
-    One window per action chunk: frames ``[k * n_action_steps, (k + 1) * n_action_steps)``, observed at
-    frame ``k * n_action_steps`` with the policy's own observation history from the episode. The grid is the
+    ``WINDOWS_PER_EPISODE`` windows per episode, whatever its length (the run folder needs the same count
+    for every clip, and real datasets have episodes of uneven length): each is one action chunk, frames
+    ``[s, s + n_action_steps)``, observed at frame ``s`` with the policy's own observation history, with the
+    starts ``s`` spread evenly from the first frame to the last full chunk. Chunks overlap on episodes
+    shorter than ``WINDOWS_PER_EPISODE`` chunks and leave gaps on longer ones. The grid is the
     current observation's map: ``t=1, h, w``, ``tubelet`` = the chunk, so the viewer shows each window over
     the frames its chunk covers. An edit (removing a feature, a random control) is applied to the map of
     every observation step the policy sees, so the policy never sees the unedited feature.
@@ -67,6 +70,7 @@ SIDECAR_SUFFIX = ".lerobot.json"
 INSTALL = 'uv run --with "lerobot[diffusion,dataset]==0.7.0" ii ...'
 DIFFUSION_STEPS = 10
 MIN_MAP_SIDE = 6
+WINDOWS_PER_EPISODE = 6
 MANY_BATCH = 16
 # Encoder module of each supported policy type, relative to the policy.
 BACKBONES = {"diffusion": "diffusion.rgb_encoder.backbone", "act": "model.backbone"}
@@ -414,15 +418,17 @@ class LeRobotAdapter:
     # --------------------------------------------------------------- protocol
 
     def windows(self, clip: Clip) -> list[Window]:
-        """One window per action chunk, observed at its first frame."""
+        """``WINDOWS_PER_EPISODE`` action chunks spread evenly over the episode, each observed at its first frame."""
         self._ensure()
         frames = np.asarray(clip.frames)
         if frames.shape[0] < 1:
             raise ValueError(f"{clip.clip_id} has no frames")
         chunk = int(self.bundle.chunk)
+        last = max(int(frames.shape[0]) - chunk, 0)
+        starts = np.rint(np.linspace(0, last, WINDOWS_PER_EPISODE)).astype(int).tolist()
         return [
-            Window(index=index, start_frame=start, frames=np.ascontiguousarray(frames[start : start + chunk]))
-            for index, start in enumerate(range(0, int(frames.shape[0]), chunk))
+            Window(index=index, start_frame=int(start), frames=np.ascontiguousarray(frames[start : start + chunk]))
+            for index, start in enumerate(starts)
         ]
 
     def mask(self, window: Window) -> torch.Tensor:
