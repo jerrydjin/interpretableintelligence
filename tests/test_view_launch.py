@@ -2,7 +2,7 @@
 
 The binary serves the run; ``--steer`` goes through a small Python steering service behind
 ``--steer-url``; a live run's status and reload ``generation`` go through the ``--live`` file. The
-Python server is used only when no binary is found, when the run's clips are video files (the binary
+Python server is used only when no binary is found or it will not run, when the run's clips are video files (the binary
 does not decode video frames yet), or with ``II_VIEWER=python``.
 """
 
@@ -141,6 +141,24 @@ def test_no_binary_or_ii_viewer_python_falls_back(monkeypatch: pytest.MonkeyPatc
     viewer = start_viewer(run, clips, port=0, log=lines.append)
     viewer.close()
     assert viewer.backend == "python" and "II_VIEWER=python" in lines[0]
+
+
+def test_a_binary_that_will_not_run_falls_back(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A first local build once linked no rpath to libduckdb, so the binary died at load and ``ii try`` failed."""
+    run, clips = _tiny_run(tmp_path)
+    broken = tmp_path / "broken-server"
+    broken.write_text("#!/bin/sh\necho 'dyld[1]: Library not loaded: @rpath/libduckdb.dylib' >&2\nexit 134\n")
+    broken.chmod(0o755)
+    monkeypatch.delenv("II_VIEWER", raising=False)
+    monkeypatch.setenv("II_SERVER", str(broken))
+    lines: list[str] = []
+    viewer = start_viewer(run, clips, port=0, log=lines.append)
+    try:
+        assert viewer.backend == "python"
+        assert "did not start" in lines[0] and "libduckdb" in lines[0]
+        assert _get(viewer.url + "api/run")["run_id"] == "tiny"
+    finally:
+        viewer.close()
 
 
 def test_a_bad_run_folder_is_an_error_not_a_hang(binary, tmp_path: Path) -> None:

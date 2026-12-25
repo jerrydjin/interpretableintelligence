@@ -216,6 +216,10 @@ PREDICTION_LOSS = "prediction_loss"
 # clean point, so activation x gradient is float noise and ranks nothing.
 OUTPUT_SENSITIVITY = "output_sensitivity"
 SENSITIVITY_PROBES = 8
+# Above this many gradient values (probes x tokens x features) the probes run one backward at a time, so a
+# large model on a laptop never holds every probe's gradients, or the batched backward's copies, at once.
+BATCHED_GRAD_LIMIT = 1 << 26
+SHARE_CHUNK_TOKENS = 512  # the float64 sums run over this many tokens at a time
 
 
 def default_objective(adapter) -> str:
@@ -303,23 +307,52 @@ def output_sensitivity_effects(
         generator = torch.Generator(device="cpu").manual_seed(_probe_seed(clip.clip_id, window.index))
         u = torch.randn((probes, *pred.shape), generator=generator, dtype=torch.float32).to(pred.device, pred.dtype)
         u = (u - (u * unit).sum(dim=-1, keepdim=True) * unit) / norm
-        try:
-            (grads,) = torch.autograd.grad(pred, features, grad_outputs=u, is_grads_batched=True)
-        except RuntimeError:
-            # Some kernels have no batching rule for the backward; one probe at a time is the same estimate.
-            grads = torch.stack(
-                [
-                    torch.autograd.grad(pred, features, grad_outputs=u[r], retain_graph=r + 1 < probes)[0]
-                    for r in range(probes)
-                ]
-            )
-    feats = features.detach().to(torch.float64)
-    grads = grads.detach().to(torch.float64)  # [probes, tokens, n_features]
-    per_probe = (feats.unsqueeze(0) * grads).sum(dim=1)  # [probes, n_features]
+        grads = None
+        if probes * features.numel() <= BATCHED_GRAD_LIMIT:
+            try:
+                (batched,) = torch.autograd.grad(
+                    pred, features, grad_outputs=u, is_grads_batched=True, retain_graph=True
+                )
+                grads = [g.detach().to("cpu", copy=True) for g in batched.unbind(0)]
+                del batched
+            except RuntimeError:
+                grads = None  # some kernels have no batching rule for the backward
+        if grads is None:
+            # One probe at a time is the same estimate; each gradient leaves the device as soon as it is made.
+            grads = [
+                torch.autograd.grad(pred, features, grad_outputs=u[r], retain_graph=r + 1 < probes)[0]
+                .detach()
+                .to("cpu")
+                for r in range(probes)
+            ]
+        device = features.device
+        feats = features.detach().to("cpu")
+        del pred, target, u, features
+    return _sensitivity_shares(feats, grads).to(device).reshape(t, h, w, -1)
+
+
+def _sensitivity_shares(feats: torch.Tensor, grads: list[torch.Tensor]) -> torch.Tensor:
+    """``f_i * mean_r(g[r] s[r, i]) / rms_i`` as float32 ``[tokens, n_features]`` from CPU tensors.
+
+    The sums run in float64 on the CPU (MPS has no float64, which crashed scoring on a Mac's GPU) over
+    ``SHARE_CHUNK_TOKENS`` tokens at a time, so no float64 copy of the gradients is ever whole.
+    """
+    tokens = int(feats.shape[0])
+    chunks = range(0, tokens, SHARE_CHUNK_TOKENS)
+
+    def f64(x: torch.Tensor, lo: int) -> torch.Tensor:
+        return x[lo : lo + SHARE_CHUNK_TOKENS].to(torch.float64)
+
+    per_probe = torch.stack(
+        [sum((f64(feats, lo) * f64(g, lo)).sum(dim=0) for lo in chunks) for g in grads]
+    )  # [probes, n_features]
     rms = per_probe.pow(2).mean(dim=0).sqrt()
-    weight = (grads * per_probe.unsqueeze(1)).mean(dim=0)  # [tokens, n_features]
-    share = feats * weight / torch.where(rms > 0, rms, torch.ones_like(rms))
-    return share.to(torch.float32).reshape(t, h, w, -1)
+    scale = torch.where(rms > 0, rms, torch.ones_like(rms))
+    share = torch.empty(feats.shape, dtype=torch.float32)
+    for lo in chunks:
+        weight = sum(f64(g, lo) * per_probe[r] for r, g in enumerate(grads)) / len(grads)
+        share[lo : lo + SHARE_CHUNK_TOKENS] = (f64(feats, lo) * weight / scale).to(torch.float32)
+    return share
 
 
 def top_examples(values: np.ndarray, tokens: list[Token], k: int = TOP_K_EXAMPLES) -> tuple[list[dict], int]:
