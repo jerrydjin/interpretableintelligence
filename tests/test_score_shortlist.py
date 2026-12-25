@@ -166,6 +166,12 @@ def test_rescoring_with_new_concepts_reuses_the_controls(tmp_path, monkeypatch):
     assert key(again["features"]) == key(board["features"])
     assert validate_run(out) == []
 
+    # A new shortlist rule scores again under the same --prefilter, instead of keeping the old scoreboard.
+    monkeypatch.setattr(pipeline, "SHORTLIST_RULE", "a-newer-rule")
+    third = CliRunner().invoke(app, [*base, "--concepts", str(concepts)])
+    assert third.exit_code == 0, third.output
+    assert "run score" in third.output and calls["n"] == 0
+
 
 def test_absent_flags_match_the_pairwise_loop():
     from interpretableintelligence.thresholds import DEAD_ACT_EPS, PATTERN_ABSENT_MAX_CORR

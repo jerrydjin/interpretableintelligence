@@ -380,6 +380,7 @@ def execute_pipeline(
         "score",
         stats_sha=file_sha256(stats_path),
         prefilter=prefilter,
+        shortlist_rule=SHORTLIST_RULE,
         extra_effects=list(extra_effects),
         **_concept_inputs(adapter.name, concepts_file, tiny),
     )
@@ -1774,6 +1775,12 @@ def _autointerp_label(client, adapter, sae, meta, out: Path, labels: list[dict],
     for feature_id, row in new.items():
         labels[feature_id] = row
     return [dict(evidence, features=[])] + list(evidence["features"])
+
+
+# Bump when the rule for which features get the causal checks changes, so a run scored under the old rule
+# with the same --prefilter is scored again instead of keeping its scoreboard. v2: the K highest-attribution
+# features that can still be verified (v1: the top K, then only the verifiable ones among them).
+SHORTLIST_RULE = "verifiable-top-k-v2"
 
 
 def _causal_shortlist(
