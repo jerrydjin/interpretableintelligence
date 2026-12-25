@@ -1334,9 +1334,9 @@ def gripper_scale_cmd(
             encoder_file = weights / rj.ENCODER_URL.rsplit("/", 1)[-1]
             if download:
                 for p, f in zip(picks, files, strict=True):
-                    rj.fetch_weights(rj.checkpoint_url(*p), f, "predictor", say=typer.echo)
+                    rj.fetch_weights(rj.checkpoint_url(*p), f, rj.PREDICTOR_KEYS, say=typer.echo)
                 if latents is None or not latents.exists():
-                    rj.fetch_weights(rj.ENCODER_URL, encoder_file, "target_encoder", say=typer.echo)
+                    rj.fetch_weights(rj.ENCODER_URL, encoder_file, rj.ENCODER_KEYS, say=typer.echo)
             absent = [f.name for f in files if not f.is_file()]
             if absent:
                 raise FileNotFoundError(f"not in {weights}: {', '.join(absent)} (add --download to fetch them)")

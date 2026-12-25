@@ -29,6 +29,9 @@ from interpretableintelligence.adapters.vjepa2ac.model import IMAGENET_MEAN, IMA
 ROBOJEPA_REPO = "https://github.com/facebookresearch/robo_jepa"
 ROBOJEPA_COMMIT = "f93106f5f4a451fd526d51778aa8ab7c852eb824"
 WEIGHTS = "https://dl.fbaipublicfiles.com/robojepa/wm"
+# Meta's released files name the predictor ``model``.
+PREDICTOR_KEYS = ("predictor", "model")
+ENCODER_KEYS = ("target_encoder",)
 ENCODER_URL = "https://dl.fbaipublicfiles.com/vjepa2/vjepa2_1_vitG_384.pt"
 ENCODER_NAME = "vjepa2_1_vit_gigantic_384"
 FRAME = (240, 320)
@@ -178,8 +181,9 @@ def load_encoder(device: torch.device | str, *, vjepa2_dir: Path | str, checkpoi
     return encoder.to(device=device, dtype=dtype).eval()
 
 
-def fetch_weights(url: str, dest: Path, key: str, say=print) -> Path:
-    """Download one of Meta's checkpoints to ``dest`` and keep only ``key`` (drops optimizer state and unused networks)."""
+def fetch_weights(url: str, dest: Path, keys: tuple[str, ...], say=print) -> Path:
+    """Download one of Meta's checkpoints to ``dest`` and keep only the first of ``keys`` it has (drops optimizer state
+    and unused networks)."""
     if dest.is_file():
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -189,6 +193,9 @@ def fetch_weights(url: str, dest: Path, key: str, say=print) -> Path:
         say(f"     downloading {url}")
         torch.hub.download_url_to_file(url, str(raw), progress=False)
         state = torch.load(str(raw), map_location="cpu", mmap=True, weights_only=False)
+        key = next((k for k in keys if k in state), None)
+        if key is None:
+            raise ValueError(f"{url} has none of {', '.join(keys)}, only {', '.join(map(str, state))}")
         torch.save({key: {k: v.clone() for k, v in state[key].items()}}, part)
         del state
         part.rename(dest)
@@ -245,7 +252,7 @@ def load_predictor(size: str, step: int, device: torch.device | str, *, code_dir
         if checkpoint is None:
             raise ValueError("load_predictor needs a checkpoint (or random_predictor=True)")
         state = torch.load(str(checkpoint), map_location="cpu", mmap=True, weights_only=False)
-        weights = state["predictor"] if "predictor" in state else state["model"]
+        weights = next(state[k] for k in PREDICTOR_KEYS if k in state)
         missing, unexpected = predictor.load_state_dict(_strip(weights), strict=False)
         # Meta loads with strict=False. Fixed position tables may differ; a missing weight must not pass silently.
         trainable = {n for n, p in predictor.named_parameters() if p.requires_grad}

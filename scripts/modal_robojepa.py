@@ -53,12 +53,12 @@ app = modal.App("ii-robojepa", image=image)
 
 
 @app.function(volumes={VOL: volume}, timeout=2400, cpu=2, memory=16384, max_containers=4)
-def fetch_weights(url: str, name: str, key: str) -> dict:
-    """Download one of Meta's checkpoints and keep only ``key`` (drops optimizer state and unused networks)."""
+def fetch_weights(url: str, name: str, keys: tuple[str, ...]) -> dict:
+    """Download one of Meta's checkpoints and keep only the first of ``keys`` it has (drops optimizer state and unused networks)."""
     from interpretableintelligence.adapters.robojepa import model as rj
 
     t0 = time.time()
-    dest = rj.fetch_weights(url, Path(WEIGHTS, name), key)
+    dest = rj.fetch_weights(url, Path(WEIGHTS, name), keys)
     volume.commit()
     return {"name": name, "bytes": dest.stat().st_size, "seconds": time.time() - t0}
 
@@ -84,8 +84,8 @@ def scale_job(models: str, name: str, max_clips: int, control: str) -> dict:
 def prep(models: str = "22m,300m,2b") -> None:
     from interpretableintelligence.adapters.robojepa import model as rj
 
-    jobs = [(rj.ENCODER_URL, rj.ENCODER_URL.rsplit("/", 1)[-1], "target_encoder")]
-    jobs += [(rj.checkpoint_url(*p), rj.checkpoint_name(*p), "predictor") for p in map(rj.parse_checkpoint, models.split(","))]
+    jobs = [(rj.ENCODER_URL, rj.ENCODER_URL.rsplit("/", 1)[-1], rj.ENCODER_KEYS)]
+    jobs += [(rj.checkpoint_url(*p), rj.checkpoint_name(*p), rj.PREDICTOR_KEYS) for p in map(rj.parse_checkpoint, models.split(","))]
     for row in fetch_weights.starmap(jobs):
         print(json.dumps(row))
 

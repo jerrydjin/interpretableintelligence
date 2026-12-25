@@ -159,9 +159,18 @@ def test_preprocess_resizes_the_whole_frame():
     assert x.shape == (2, 3, 1, 240, 320)
 
 
-def test_fetch_keeps_only_the_weights_it_needs(tmp_path):
+@pytest.mark.parametrize("name", ["predictor", "model"])
+def test_fetch_keeps_only_the_weights_it_needs(tmp_path, name):
     src = tmp_path / "meta.pth.tar"
-    torch.save({"predictor": {"w": torch.ones(2)}, "optimizer": {"m": torch.ones(1000)}}, src)
-    dest = rj.fetch_weights(src.as_uri(), tmp_path / "w" / "small.pt", "predictor", say=lambda _: None)
-    assert list(torch.load(dest)) == ["predictor"]
+    torch.save({name: {"w": torch.ones(2)}, "optimizer": {"m": torch.ones(1000)}}, src)
+    dest = rj.fetch_weights(src.as_uri(), tmp_path / "w" / "small.pt", rj.PREDICTOR_KEYS, say=lambda _: None)
+    assert list(torch.load(dest)) == [name]
     assert [p.name for p in dest.parent.iterdir()] == ["small.pt"]
+
+
+def test_fetch_says_what_a_file_holds_when_the_weights_are_missing(tmp_path):
+    src = tmp_path / "meta.pth.tar"
+    torch.save({"optimizer": {"m": torch.ones(1)}}, src)
+    with pytest.raises(ValueError, match="only optimizer"):
+        rj.fetch_weights(src.as_uri(), tmp_path / "w" / "small.pt", rj.PREDICTOR_KEYS, say=lambda _: None)
+    assert list((tmp_path / "w").iterdir()) == []
