@@ -35,10 +35,11 @@ def _shortlist(labels, ranked, k, free_ok, tmp_path, monkeypatch, client=None, l
 def test_shortlist_goes_to_features_that_can_still_be_verified(tmp_path, monkeypatch):
     ranked = [5, 2, 7, 0, 1, 3, 4, 6]
     free_ok = [True, True, False, True, True, True, True, True]
-    # 5 leads the ranking but its label does not hold; 2 holds but exists at random init.
-    picked, logs = _shortlist(_labels({2, 7, 1, 4}), ranked, 5, free_ok, tmp_path, monkeypatch)
-    assert picked == {7, 1}
-    assert any("[7, 1]" in line for line in logs)
+    # 5 leads the ranking but its label does not hold; 2 holds but exists at random init. The slots go to
+    # the verifiable features in attribution order, even past the top 5 (4).
+    picked, logs = _shortlist(_labels({2, 7, 1, 4, 6}), ranked, 3, free_ok, tmp_path, monkeypatch)
+    assert picked == {7, 1, 4}
+    assert any("[7, 1, 4]" in line for line in logs)
 
 
 def test_shortlist_falls_back_to_attribution_order_when_nothing_can_verify(tmp_path, monkeypatch):

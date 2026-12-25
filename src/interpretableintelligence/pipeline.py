@@ -1783,15 +1783,17 @@ def _causal_shortlist(
 
     The causal checks are the expensive part of scoring: a feature that passes
     them costs ``N_RANDOM_FEATURES`` edited forwards of every held-out window.
-    A shortlisted feature that already fails a check that needs no ablation
-    (unusable SAE, too few distinct clips, present at random init, label not
-    holding) cannot be verified whatever its controls say, so its slot is not
-    spent: it stays unmeasured, like a feature outside the shortlist. No gate
-    changes, and the features that end up ``real`` are the same ones.
+    A feature that already fails a check that needs no ablation (unusable SAE,
+    too few distinct clips, present at random init, label not holding) cannot
+    be verified whatever its controls say, so the ``k`` slots go to the
+    features with the largest attribution among those that still can be. On a
+    robot model the very top of the attribution ranking is often unlabelled,
+    and a shortlist cut from it first would measure nothing verifiable. No
+    gate changes: every feature is judged by the same checks.
 
-    With a vision-model key the shortlist is relabelled first, so the label
-    check is known before any ablation. When no shortlisted feature can be
-    verified, the whole shortlist is scored as before, so the run still ends
+    With a vision-model key the top ``k`` by attribution are relabelled first,
+    so their label check is known before any ablation. When no feature can be
+    verified, the top ``k`` by attribution are scored, so the run still ends
     with causal numbers to explore.
     """
     from interpretableintelligence.autointerp import MAX_FEATURES
@@ -1810,16 +1812,16 @@ def _causal_shortlist(
         log(f"score: auto-interp labels from {client.name} for {len(top)} features")
         evidence = _autointerp_label(client, adapter, sae, meta, out, labels, top, device, seed, log) or []
     _write_autointerp(out, evidence)
-    verifiable = [fid for fid in top if free_ok[fid] and labels[fid]["label_holds_heldout"]]
+    verifiable = [int(fid) for fid in ranked_ids if free_ok[fid] and labels[fid]["label_holds_heldout"]][:k]
     if verifiable:
         log(
-            f"score: {len(verifiable)} of the {len(top)} shortlisted features pass every check that needs no "
-            f"ablation; running the causal checks on them: {verifiable}"
+            f"score: running the causal checks on the {len(verifiable)} features with the largest attribution "
+            f"that pass every check needing no ablation: {verifiable}"
         )
         return set(verifiable)
     log(
-        "score: no shortlisted feature passes the checks that need no ablation (usable SAE, distinct clips, "
-        f"absent at random init, label holds), so none can be verified. Scoring all {len(top)} to explore."
+        "score: no feature passes the checks that need no ablation (usable SAE, distinct clips, "
+        f"absent at random init, label holds), so none can be verified. Scoring the top {len(top)} to explore."
     )
     return set(top)
 
