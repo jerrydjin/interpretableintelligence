@@ -132,3 +132,20 @@ def test_shares_sum_to_the_rms_score_and_are_reproducible(vit):
     assert bool((totals[~fired] == 0).all())
     with pytest.raises(ValueError):
         output_sensitivity_effects(adapter, sae, clip, window, probes=0)
+
+
+def test_large_models_take_one_probe_at_a_time_with_the_same_answer(vit, monkeypatch):
+    """Over the size limit the probes run one backward each and the sums run in token chunks (SmolVLA ran a
+    16 GB Mac out of memory with every probe's gradients and their float64 copies held at once)."""
+    from interpretableintelligence import score
+
+    adapter = _adapter(vit)
+    sae = _sae(adapter.d_model)
+    clip = _clip(3)
+    window = adapter.windows(clip)[0]
+    batched = output_sensitivity_effects(adapter, sae, clip, window, probes=4)
+    monkeypatch.setattr(score, "BATCHED_GRAD_LIMIT", 0)
+    monkeypatch.setattr(score, "SHARE_CHUNK_TOKENS", 3)
+    looped = output_sensitivity_effects(adapter, sae, clip, window, probes=4)
+    assert looped.shape == batched.shape
+    assert torch.allclose(looped, batched, rtol=1e-5, atol=1e-9)
