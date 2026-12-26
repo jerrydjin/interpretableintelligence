@@ -92,6 +92,17 @@ def test_blanking_an_input_is_noticed(tmp_path) -> None:
         pc.Ignoring(policy, ["nope"])
 
 
+def _row(name: str, kind: str, value: float, hi: float) -> dict:
+    return {"input": name, "kind": kind, "verdict": "used", "share": {"value": value, "lo": value - 0.05, "hi": hi}}
+
+
+def test_headline_does_not_pick_between_inputs_that_tie() -> None:
+    cameras = [_row("observation.images.image", "image", 0.55, 0.61), _row("observation.images.image2", "image", 0.54, 0.62)]
+    state = _row("observation.state", "state", 0.35, 0.44)
+    assert pc.headline({"inputs": [*cameras, state]}) == "It leans about equally on camera 1 and camera 2."
+    assert pc.headline({"inputs": [cameras[0], state]}) == "It leans most on the camera."
+
+
 def test_picture_finds_the_square_that_matters(tmp_path) -> None:
     policy = Planted(main=1.0)
     result = _run(policy, _states(policy), tmp_path)
@@ -209,3 +220,22 @@ def test_a_camera_nothing_feeds_is_reported(two_cameras) -> None:
 
     policy = LeRobotPolicy(str(two_cameras / "act"), torch.device("cpu"))
     assert policy.match(["observation.images.main", "observation.images.hand", "observation.state"], tasks=True) == ["observation.images.wrist"]
+
+
+def test_an_episode_in_a_file_not_downloaded_yet(two_cameras, monkeypatch) -> None:
+    from lerobot.datasets import lerobot_dataset
+
+    from interpretableintelligence.adapters.lerobot_check import LeRobotPolicy, load_states
+
+    real, synced = lerobot_dataset.LeRobotDataset, []
+
+    def flaky(*args, force_cache_sync=False, **kw):
+        if not force_cache_sync:
+            raise ValueError('Instruction "train" corresponds to no data!')
+        synced.append(kw["episodes"])
+        return real(*args, **kw)
+
+    monkeypatch.setattr(lerobot_dataset, "LeRobotDataset", flaky)
+    policy = LeRobotPolicy(str(two_cameras / "act"), torch.device("cpu"), rename={"observation.images.hand": "observation.images.wrist"})
+    states, _ = load_states(policy, "local/two", root=str(two_cameras / "ds"), episodes=2)
+    assert len(states) >= 2 and len(synced) == 2

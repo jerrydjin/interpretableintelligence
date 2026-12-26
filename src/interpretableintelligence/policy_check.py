@@ -27,6 +27,7 @@ import base64
 import html
 import io
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -285,21 +286,33 @@ def _jpeg(image: torch.Tensor) -> str:
     return base64.b64encode(buf.getvalue()).decode()
 
 
-def label(name: str, kind: str) -> str:
-    short = name.removeprefix("observation.").removeprefix("images.").replace("_", " ").replace(".", " ")
-    camera = "Camera" if short == "image" else f"{short.capitalize()} camera"
-    return {"image": camera, "state": "Arm state" if short == "state" else short.capitalize(), "text": "Instruction"}[kind]
+def labels(inputs: list[dict]) -> dict[str, str]:
+    """Plain names for the page. Cameras a dataset only numbers (``image``, ``image2``) become Camera 1, Camera 2."""
+    short = {r["input"]: r["input"].removeprefix("observation.").removeprefix("images.").replace("_", " ").replace(".", " ") for r in inputs}
+    numbered = {k: m[1] for r in inputs if r["kind"] == "image" and (m := re.fullmatch(r"(?:image|camera|cam) ?(\d*)", short[k := r["input"]]))}
+    out = {}
+    for r in inputs:
+        name = r["input"]
+        if r["kind"] == "text":
+            out[name] = "Instruction"
+        elif r["kind"] == "state":
+            out[name] = "Arm state" if short[name] == "state" else short[name].capitalize()
+        elif name in numbered:
+            out[name] = f"Camera {numbered[name] or 1}" if len(numbered) > 1 else "Camera"
+        else:
+            out[name] = f"{short[name].capitalize()} camera"
+    return out
 
 
 def headline(result: dict) -> str:
-    def the(r: dict) -> str:
-        return "the " + label(r["input"], r["kind"]).lower()
-
+    names = {k: v.lower() if re.search(r"\d$", v) else f"the {v.lower()}" for k, v in labels(result["inputs"]).items()}
     used = [r for r in result["inputs"] if r["verdict"] == "used"]
-    ignored = [the(r) for r in result["inputs"] if r["verdict"] == "ignored"]
+    ignored = [names[r["input"]] for r in result["inputs"] if r["verdict"] == "ignored"]
     if not used:
         return "None of its inputs clearly moves its actions."
-    first = f"It leans most on {the(used[0])}."
+    # An input whose interval reaches the top one's share is not clearly behind it.
+    most = [names[r["input"]] for r in used if r is used[0] or r["share"]["hi"] >= used[0]["share"]["value"]]
+    first = f"It leans most on {most[0]}." if len(most) == 1 else f"It leans about equally on {', '.join(most[:-1])} and {most[-1]}."
     return first + (f" It ignores {' and '.join(ignored)}." if ignored else "")
 
 
@@ -321,10 +334,11 @@ li.bad::before{content:"!";color:var(--fail);font-weight:700;left:8px}
 
 def page(result: dict) -> str:
     e = html.escape
+    names = labels(result["inputs"])
     bars = []
     for r in result["inputs"]:
         s = r["share"]
-        name = f"<b>{e(label(r['input'], r['kind']))}</b>"
+        name = f"<b>{e(names[r['input']])}</b>"
         if r["verdict"] == "not_testable":
             why = "Only one here" if r["kind"] == "text" else "Not testable"
             bars.append(f'<div class="row">{name}<div class="track"></div><div class="val dim">{why}</div></div>')
@@ -354,7 +368,7 @@ def page(result: dict) -> str:
             if np.isfinite(times) else "Covering squares of this picture does not move its actions."
         if not pics:
             note = f"Orange marks the squares that move its actions when covered. {note}"
-        pics.append(f'<h2>{e(label(p["input"], "image"))}</h2><p>{note}</p><div class="pics">{"".join(tiles)}</div>')
+        pics.append(f'<h2>{e(names[p["input"]])}</h2><p>{note}</p><div class="pics">{"".join(tiles)}</div>')
     problems = any(not c["ok"] for c in result["setup"])
     items = "".join(f'<li class="{"" if c["ok"] else "bad"}">{e(c["text"])}</li>' for c in sorted(result["setup"], key=lambda c: c["ok"]))
     setup = f"<h2>{'Fix first' if problems else 'Setup'}</h2><ul>{items}</ul>"

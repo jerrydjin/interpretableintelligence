@@ -101,7 +101,15 @@ def load_states(policy: LeRobotPolicy, dataset: str, *, root: str | None = None,
     rng = np.random.default_rng(seed)
     states = []
     for count, episode in enumerate(picks, start=1):
-        ds = LeRobotDataset(dataset, root=root, episodes=[episode], delta_timestamps=deltas)
+        wanted = {"root": root, "episodes": [episode], "delta_timestamps": deltas}
+        try:
+            ds = LeRobotDataset(dataset, **wanted)
+        except ValueError as exc:
+            # With some of a dataset's data files cached, LeRobot 0.7 fails on an episode kept in another file
+            # ("corresponds to no data") instead of downloading that file.
+            if "corresponds to no data" not in str(exc):
+                raise
+            ds = LeRobotDataset(dataset, **wanted, force_cache_sync=True)
         # Between a tenth and nine tenths of the way in: robots often sit still at the very start and end.
         for frame in sorted({int(x) for x in rng.uniform(0.1, 0.9, size=per_episode) * (len(ds) - 1)}):
             item = ds[frame]
