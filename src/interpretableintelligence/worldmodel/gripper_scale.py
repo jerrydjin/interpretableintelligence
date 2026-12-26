@@ -14,7 +14,16 @@ Verdict, fixed before any real run, on ``prefers_correct`` with 95% intervals fr
 the smallest and the largest checkpoint: ``broken`` when the largest does not get the arm right (lower end at or
 below 0.5); ``emerges`` when the largest has a lower end of at least ``SEES`` (0.65), the smallest does not, and
 the paired difference has a lower end above 0; ``all_see`` when both reach it; ``blind`` when the largest has an
-upper end below ``SEES``; ``mixed`` otherwise. Offline, on recorded video; never a finding.
+upper end below ``SEES``; ``mixed`` otherwise.
+
+``notices`` is a second question with its own rule: does the largest model find the right gripper command better
+than no gripper command, more often than the smallest does? It was written down on Dec 26 2026, after the first run
+(119 events on ``droid_100``) suggested it, so it only counts on other episodes (``ii get-clips --new-episodes``).
+Closings and openings count equally, so always answering "close" scores 0.5. ``yes`` needs all of these lower ends:
+the largest above 0.5 for the right command against none and against the wrong one, and the paired difference in the
+first above 0; ``broken`` when the largest gets the arm wrong or an untrained control passes 0.5; else ``unclear``.
+
+Offline, on recorded video; never a finding.
 """
 
 from __future__ import annotations
@@ -154,6 +163,30 @@ def paired(small: list[dict], large: list[dict], *, n_boot: int, seed: int) -> d
     return _boot(rows, _mean("d"), n_boot=n_boot, seed=seed)
 
 
+def _balanced(key: str) -> Callable[[list[dict]], float]:
+    """The mean of the closing and the opening rate, so a model that always prefers one of them scores 0.5."""
+    return lambda rs: (_mean(key)([r for r in rs if r["closing"]]) + _mean(key)([r for r in rs if not r["closing"]])) / 2
+
+
+def notices(small: list[dict], large: list[dict], arm: dict, controls: list[list[dict]], *, n_boot: int, seed: int) -> dict:
+    """The second rule (module docstring), on records of the same events. ``arm`` is the largest model's arm score."""
+    def boot(rs: list[dict], key: str) -> dict:
+        return _boot(rs, _balanced(key), n_boot=n_boot, seed=seed)
+
+    small, large, *controls = ([r for r in rs if r["kind"] == "gripper"] for rs in (small, large, *controls))
+    diff = [{**b, "d": float(b["beats_none"]) - float(a["beats_none"])} for a, b in zip(small, large, strict=True)]
+    out = {"smallest": boot(small, "beats_none"), "largest": boot(large, "beats_none"), "difference": boot(diff, "d"),
+           "largest_right_over_wrong": boot(large, "prefers_correct"), "untrained": [boot(c, "beats_none") for c in controls]}
+    if not all(np.isfinite(x["lo"]) for x in (out["largest"], out["difference"], out["largest_right_over_wrong"], arm)):
+        answer = "insufficient_data"
+    elif arm["lo"] <= 0.5 or any(c["lo"] > 0.5 for c in out["untrained"]):
+        answer = "broken"
+    else:
+        passed = out["largest"]["lo"] > 0.5 and out["largest_right_over_wrong"]["lo"] > 0.5 and out["difference"]["lo"] > 0
+        answer = "yes" if passed else "unclear"
+    return {"answer": answer, **out}
+
+
 def verdict(small: dict, large: dict, diff: dict) -> str:
     s, g, arm = small["gripper"]["prefers_correct"], large["gripper"]["prefers_correct"], large["arm"]["prefers_correct"]
     if not all(np.isfinite(x["lo"]) for x in (s, g, arm)):
@@ -210,5 +243,7 @@ def run_gripper_scale(encoder: Callable[[], ACWorldModel], predictors: Iterable[
         lo, hi = real[0], real[-1]
         result["largest_minus_smallest"] = paired(records[lo], records[hi], n_boot=n_boot, seed=seed)
         result["verdict"] = verdict(models[lo], models[hi], result["largest_minus_smallest"])
+        controls = [r for m, r in zip(models, records, strict=True) if m["info"].get("random_predictor")]
+        result["notices"] = notices(records[lo], records[hi], models[hi]["arm"]["prefers_correct"], controls, n_boot=n_boot, seed=seed)
     (out_dir / "gripper_scale.json").write_text(json.dumps(result, indent=2, default=float) + "\n")
     return result

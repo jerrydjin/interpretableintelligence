@@ -116,7 +116,7 @@ def get_clips_cmd(
     out: Annotated[Path, typer.Option("--out", help="Directory to write the clips into.")] = Path("clips/droid"),
     n: Annotated[
         int | None,
-        typer.Option("--n", min=1, max=100, help="Number of clips, one per robot episode (default 100; 30 with --dataset). `ii run` needs at least 20."),
+        typer.Option("--n", min=1, max=900, help="Number of clips, one per robot episode (default 100, the most without --new-episodes; 30 with --dataset). `ii run` needs at least 20."),
     ] = None,
     seconds: Annotated[float, typer.Option("--seconds", min=0.5, help="Length of each clip.")] = 4.0,
     with_states: Annotated[
@@ -124,6 +124,14 @@ def get_clips_cmd(
         typer.Option(
             "--with-states",
             help="Also save each clip's per-frame arm pose as <clip>.states.npy (for `ii action-effects`).",
+        ),
+    ] = False,
+    new_episodes: Annotated[
+        bool,
+        typer.Option(
+            "--new-episodes",
+            help="Take the clips from the full DROID dataset, leaving out the 100 episodes used by default: fresh data to "
+            "test something you found on those. Downloads about 2 GB.",
         ),
     ] = False,
     dataset: Annotated[
@@ -146,7 +154,7 @@ def get_clips_cmd(
     LeRobot dataset instead, to run a robot policy on its own episodes.
     """
     from interpretableintelligence.first_run import cli_command
-    from interpretableintelligence.sample_clips import DATASET, LICENSE, fetch_droid_clips
+    from interpretableintelligence.sample_clips import DATASET, FULL_DATASET, FULL_LICENSE, LICENSE, fetch_droid_clips
 
     if dataset is not None:
         _get_lerobot_episodes(dataset, out, n or 30, camera)
@@ -154,7 +162,7 @@ def get_clips_cmd(
     n = n or 100
 
     try:
-        entries = fetch_droid_clips(out, n=n, seconds=seconds, say=typer.echo, with_states=with_states)
+        entries = fetch_droid_clips(out, n=n, seconds=seconds, say=typer.echo, with_states=with_states, new_episodes=new_episodes)
     except (ValueError, RuntimeError, OSError) as exc:
         typer.echo(f"error: {exc}", err=True)
         if "connection" in str(exc).lower() or "internet" in str(exc).lower():
@@ -164,7 +172,7 @@ def get_clips_cmd(
             )
         raise typer.Exit(code=1) from exc
     ii = cli_command()
-    typer.echo(f"wrote {len(entries)} clips from {DATASET} ({LICENSE} licence) to {out}")
+    typer.echo(f"wrote {len(entries)} clips from {FULL_DATASET if new_episodes else DATASET} ({FULL_LICENSE if new_episodes else LICENSE} licence) to {out}")
     typer.echo("")
     if len(entries) < MIN_CLIPS:
         typer.echo(f"Note: `{ii} run` needs at least {MIN_CLIPS} clips. Run this again with --n {MIN_CLIPS} or more first.")
@@ -1438,6 +1446,8 @@ def gripper_scale_cmd(
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"verdict: {result['verdict']}")
+    if "notices" in result:
+        typer.echo(f"larger model notices the gripper more (counts only on --new-episodes clips): {result['notices']['answer']}")
     typer.echo(f"wrote {out}")
 
 

@@ -78,6 +78,36 @@ def test_untrained_control_takes_no_part_in_the_verdict(tmp_path):
     assert result["verdict"] == "emerges" and len(result["models"]) == 3
 
 
+def _records(right: list[bool], none: list[bool]) -> list[dict]:
+    """Two events per episode, a closing and an opening."""
+    return [{"kind": "gripper", "episode": i // 2, "closing": i % 2 == 0, "prefers_correct": a, "beats_none": b}
+            for i, (a, b) in enumerate(zip(right, none, strict=True))]
+
+
+YES, NO, HALF = [True] * 40, [False] * 40, [True, False] * 20
+
+
+@pytest.mark.parametrize(
+    ("small", "large", "arm", "control", "want"),
+    [
+        ((YES, NO), (YES, YES), 0.9, NO, "yes"),
+        ((YES, YES), (YES, YES), 0.9, NO, "unclear"),  # no change with size
+        ((YES, NO), (NO, YES), 0.9, NO, "unclear"),  # any gripper command beats none, right or wrong
+        ((YES, NO), (HALF, HALF), 0.9, NO, "unclear"),  # always "close"
+        ((YES, NO), (YES, YES), 0.4, NO, "broken"),
+        ((YES, NO), (YES, YES), 0.9, YES, "broken"),
+    ],
+)
+def test_notices_rule(small, large, arm, control, want):
+    out = gs.notices(_records(*small), _records(*large), {"lo": arm}, [_records(YES, control)], n_boot=50, seed=0)
+    assert out["answer"] == want
+
+
+def test_notices_is_reported(tmp_path):
+    result = _run(tmp_path, _model("small", arm=1, grip=0), _model("large", arm=1, grip=1))
+    assert result["notices"]["answer"] == "insufficient_data"  # these clips only close
+
+
 def test_latents_are_cached_and_checked(tmp_path):
     a, b = _model("small", arm=1, grip=0), _model("large", arm=1, grip=1)
     cache = tmp_path / "z.safetensors"
