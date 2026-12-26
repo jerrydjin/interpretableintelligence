@@ -158,18 +158,11 @@ def _import_lerobot():
     return PreTrainedConfig, get_policy_class, make_pre_post_processors
 
 
-def load_bundle(policy_id: str, device: torch.device, *, random_init: bool, seed: int = 0) -> Bundle:
+def load_policy(policy_id: str, device: torch.device, *, config=None, random_init: bool = False, seed: int = 0):
+    """``(policy, pre, post, extra)`` for any LeRobot policy type, with its own processors. Diffusion samples with DDIM."""
     PreTrainedConfig, get_policy_class, make_pre_post_processors = _import_lerobot()
-    config = PreTrainedConfig.from_pretrained(policy_id)
+    config = PreTrainedConfig.from_pretrained(policy_id) if config is None else config
     kind = str(config.type)
-    if kind not in BACKBONES:
-        raise UnsupportedPolicy(
-            f"{policy_id} is a {kind!r} policy; the lerobot adapter runs {', '.join(sorted(BACKBONES))} so far. "
-            "For a frozen vision encoder (SmolVLA), `ii run hf --model <policy>` reads its image features."
-        )
-    image_keys = list(config.image_features)
-    if len(image_keys) != 1:
-        raise UnsupportedPolicy(f"{policy_id} has {len(image_keys)} cameras ({image_keys}); one camera is supported so far")
     cls = get_policy_class(kind)
     if random_init:
         # The same architecture with fresh weights: no ImageNet backbone download, seeded so a rerun matches.
@@ -187,10 +180,6 @@ def load_bundle(policy_id: str, device: torch.device, *, random_init: bool, seed
         preprocessor_overrides={"device_processor": {"device": str(device)}},
         postprocessor_overrides={"device_processor": {"device": "cpu"}},
     )
-    action = policy.config.output_features["action"]
-    backbone = BACKBONES[kind]
-    if kind == "diffusion" and isinstance(policy.diffusion.rgb_encoder, torch.nn.ModuleList):
-        backbone = "diffusion.rgb_encoder.0.backbone"  # one encoder per camera, and there is one camera
     extra = {}
     if kind == "diffusion":
         from diffusers import DDIMScheduler
@@ -199,6 +188,26 @@ def load_bundle(policy_id: str, device: torch.device, *, random_init: bool, seed
         policy.diffusion.noise_scheduler = scheduler
         policy.diffusion.num_inference_steps = DIFFUSION_STEPS
         extra["sampler"] = f"DDIM {DIFFUSION_STEPS} steps, eta 0"
+    return policy, pre, post, extra
+
+
+def load_bundle(policy_id: str, device: torch.device, *, random_init: bool, seed: int = 0) -> Bundle:
+    PreTrainedConfig, _get_policy_class, _make_processors = _import_lerobot()
+    config = PreTrainedConfig.from_pretrained(policy_id)
+    kind = str(config.type)
+    if kind not in BACKBONES:
+        raise UnsupportedPolicy(
+            f"{policy_id} is a {kind!r} policy; the lerobot adapter runs {', '.join(sorted(BACKBONES))} so far. "
+            "For a frozen vision encoder (SmolVLA), `ii run hf --model <policy>` reads its image features."
+        )
+    image_keys = list(config.image_features)
+    if len(image_keys) != 1:
+        raise UnsupportedPolicy(f"{policy_id} has {len(image_keys)} cameras ({image_keys}); one camera is supported so far")
+    policy, pre, post, extra = load_policy(policy_id, device, config=config, random_init=random_init, seed=seed)
+    action = policy.config.output_features["action"]
+    backbone = BACKBONES[kind]
+    if kind == "diffusion" and isinstance(policy.diffusion.rgb_encoder, torch.nn.ModuleList):
+        backbone = "diffusion.rgb_encoder.0.backbone"  # one encoder per camera, and there is one camera
     return Bundle(
         policy=policy,
         pre=pre,

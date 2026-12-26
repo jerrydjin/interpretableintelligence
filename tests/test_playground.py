@@ -274,9 +274,13 @@ def test_page_runs_on_the_backend(served, tmp_path):
             # The address bar holds the picture, feature and edit, and a fresh page opened on it
             # comes back to the same edit with the same result.
             sample = json.loads((served["pack"] / "pack.json").read_text(encoding="utf-8"))["samples"][1]["clip_id"]
+            settled = "window.__ii.ui.result !== null && !window.__ii.ui.busy"
+            old = page.evaluate_handle("window.__ii.ui.state")
             page.click(f".thumb[data-clip='{sample}']")
+            # An edit pressed while the new picture is still being read would answer for the old one.
+            page.wait_for_function(f"(old) => window.__ii.ui.state !== old && {settled}", arg=old)
             page.click("[data-kind=scale]")
-            page.wait_for_function("() => window.__ii.ui.kind === 'scale' && window.__ii.ui.result !== null")
+            page.wait_for_function(f"() => window.__ii.ui.kind === 'scale' && {settled}")
             page.wait_for_function(f"() => location.hash.includes('p={sample}') && location.hash.includes('e=scale')")
             before = page.evaluate("window.__ii.ui.result.mean")
             again = browser.new_page()
