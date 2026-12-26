@@ -12,8 +12,6 @@ from typer.testing import CliRunner
 from interpretableintelligence import policy_check as pc
 from interpretableintelligence.cli import app
 
-pytest.importorskip("PIL")
-
 KINDS = {"observation.images.main": "image", "observation.images.wrist": "image", "observation.state": "state", "instruction": "text"}
 SIDE = 24
 

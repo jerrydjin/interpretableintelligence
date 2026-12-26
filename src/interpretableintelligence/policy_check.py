@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import base64
 import html
-import io
 import json
 import re
 from collections.abc import Callable
@@ -35,6 +34,8 @@ from typing import Protocol
 
 import numpy as np
 import torch
+
+from interpretableintelligence.autointerp import png_bytes
 
 SCHEMA = "check-policy/v1"
 IGNORED = 0.10
@@ -204,7 +205,7 @@ def check_picture(policy: Policy, states: list[State], clean: torch.Tensor, scal
         tops.append(float(joint[0]))
         randoms.append(float(joint[1:].mean()))
         frames.append({"episode": s.episode, "frame": s.frame, "heat": [round(x, 5) for x in heat.tolist()], "top": top,
-                       "picture": _jpeg(s.inputs[name])})
+                       "picture": _png(s.inputs[name])})
     return {"input": name, "grid": GRID, "squares": TOP, "top_moved": float(np.mean(tops)), "random_moved": float(np.mean(randoms)),
             "frames": frames}
 
@@ -276,14 +277,10 @@ def run(policy: Policy, states: list[State], out_dir: Path, *, setup: Setup | No
 # --------------------------------------------------------------------------- the page
 
 
-def _jpeg(image: torch.Tensor) -> str:
-    from PIL import Image
-
+def _png(image: torch.Tensor) -> str:
     x = image.reshape(-1, *image.shape[-3:])[-1]  # the latest frame of a history
     array = (x.clamp(0, 1) * 255).to(torch.uint8).permute(1, 2, 0).cpu().numpy()
-    buf = io.BytesIO()
-    Image.fromarray(array).save(buf, format="JPEG", quality=85)
-    return base64.b64encode(buf.getvalue()).decode()
+    return base64.b64encode(png_bytes(array)).decode()
 
 
 def labels(inputs: list[dict]) -> dict[str, str]:
@@ -361,7 +358,7 @@ def page(result: dict) -> str:
         for f in p["frames"]:
             squares = "".join(f'<rect x="{c % g}" y="{c // g}" width="1" height="1" fill="#e8582a" fill-opacity="{0.75 * min(1.0, v / top):.3f}"/>'
                               for c, v in enumerate(f["heat"]))
-            tiles.append(f'<div class="pic"><img alt="Episode {f["episode"]}, frame {f["frame"]}" src="data:image/jpeg;base64,{f["picture"]}">'
+            tiles.append(f'<div class="pic"><img alt="Episode {f["episode"]}, frame {f["frame"]}" src="data:image/png;base64,{f["picture"]}">'
                          f'<svg viewBox="0 0 {g} {g}" preserveAspectRatio="none">{squares}</svg></div>')
         times = p["top_moved"] / p["random_moved"] if p["random_moved"] > 0 else float("nan")
         note = f"Covering the {p['squares']} strongest squares moves its actions {times:.1f} times as far as covering {p['squares']} random ones." \
