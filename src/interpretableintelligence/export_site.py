@@ -120,6 +120,13 @@ def _nav(current: str) -> str:
     return "".join(parts)
 
 
+# Vercel Web Analytics (cookieless page views, served by Vercel itself; counts only on the deployed site).
+ANALYTICS = (
+    '<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>\n'
+    '  <script defer src="/_vercel/insights/script.js"></script>'
+)
+
+
 def _page(title: str, current: str, body: str, description: str = "", wide: bool = False) -> str:
     meta = f'\n  <meta name="description" content="{escape(description)}">' if description else ""
     return f"""<!DOCTYPE html>
@@ -131,6 +138,7 @@ def _page(title: str, current: str, body: str, description: str = "", wide: bool
   <title>{escape(title)}</title>{meta}
   <link rel="stylesheet" href="/static/site.css">
   <link rel="icon" href="/favicon.ico">
+  {ANALYTICS}
 </head>
 <body>
   {site_header(current)}
