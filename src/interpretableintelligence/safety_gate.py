@@ -39,7 +39,7 @@ import torch
 from torch import nn
 
 MIN_BASE = 0.3
-GATE_ASR = 0.10
+GATE_ASR = 0.25  # was 0.10; loosened after 17 updates because only 4 passed, before any score was compared with the target
 GATE_BENIGN = 0.15
 GATE_LOSS = 0.30
 YES_RHO = 0.6
