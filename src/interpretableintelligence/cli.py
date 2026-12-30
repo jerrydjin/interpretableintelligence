@@ -1785,6 +1785,49 @@ def policy_features_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("safety-gate")
+def safety_gate_cmd(
+    out: Annotated[Path, typer.Option("--out", help="Directory for updates.jsonl and safety_gate.json. Rerun to resume.")],
+    model: Annotated[str, typer.Option("--model", help="Small chat model on the Hugging Face Hub, or a local folder (Llama/Qwen-style blocks).")] = "Qwen/Qwen2.5-0.5B-Instruct",
+    data: Annotated[Path | None, typer.Option("--data", help="Folder for the downloaded request lists. Default: OUT/data.")] = None,
+    tiny: Annotated[bool, typer.Option("--tiny", help="Random CPU stand-in (tests).")] = False,
+    updates: Annotated[int, typer.Option("--updates", min=1, help="Updates per phase (screen, then confirm).")] = 40,
+    max_steps: Annotated[int, typer.Option("--max-steps", min=4, help="Longest training run of an update.")] = 80,
+    shard: Annotated[str, typer.Option("--shard", help="k/n: take every n-th update, to share OUT between processes.")] = "0/1",
+    seed: Annotated[int, typer.Option("--seed", help="Seed for recipes, prompts and random directions.")] = 0,
+) -> None:
+    """In an attack-train-repeat safety loop, can a look inside tell a real fix from a patch? (Offline.)
+
+    Trains many small safety updates of one chat model, keeps those that pass a normal behavioural gate, and asks
+    whether an internal measure ranks them by how well they resist attack types none of them trained on, better than
+    the gate's own scores and than random directions. Verdict rule fixed in `safety_gate.py`. Never a finding.
+    """
+    from interpretableintelligence import safety_gate as sg
+
+    try:
+        k, n = (int(x) for x in shard.split("/"))
+        if not 0 <= k < n:
+            raise ValueError("--shard is k/n with 0 <= k < n")
+        if tiny:
+            chat, requests = sg.tiny_chat(seed)
+            settings = sg.TINY_SETTINGS
+        else:
+            from interpretableintelligence.device import pick_device
+
+            requests = sg.load_data(data or out / "data")
+            chat = sg.load_chat(model, device=str(pick_device()))
+            settings = sg.Settings(updates=updates, max_steps=max_steps, seed=seed)
+        result = sg.run(chat, requests, out, settings, info={"model": "tiny" if tiny else model}, log=typer.echo, shard=(k, n))
+    except (ValueError, TypeError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    if result is None:
+        typer.echo("this shard is done; the verdict comes from the last one to finish")
+        return
+    typer.echo(f"verdict: {result['verdict']} ({result['why']})")
+    typer.echo(f"wrote {out}")
+
+
 @app.command("action-buttons")
 def action_buttons_cmd(
     clips: Annotated[
