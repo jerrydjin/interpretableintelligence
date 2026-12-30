@@ -1785,6 +1785,45 @@ def policy_features_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("camera-luck")
+def camera_luck_cmd(
+    out: Annotated[Path, typer.Option("--out", help="Directory for seed-N.json and camera_luck.json. Rerun to resume.")],
+    dataset: Annotated[str, typer.Option("--dataset", help="LeRobot dataset with two cameras.")] = "lerobot/svla_so101_pickplace",
+    camera: Annotated[list[str] | None, typer.Option("--camera", help="Camera to use; give it twice. Default: the first two.")] = None,
+    seeds: Annotated[int, typer.Option("--seeds", min=1, help="Copies to train.")] = 8,
+    steps: Annotated[int, typer.Option("--steps", min=1, help="Training steps per copy.")] = 5000,
+    batch: Annotated[int, typer.Option("--batch", min=1, help="Training batch size.")] = 8,
+    lr: Annotated[float, typer.Option("--lr", help="Learning rate.")] = 1e-5,
+    state: Annotated[bool, typer.Option("--state", help="Also give the policy the joint numbers.")] = False,
+    pretrained: Annotated[bool, typer.Option("--pretrained/--no-pretrained", help="Start the picture network from ImageNet weights.")] = True,
+    tiny: Annotated[bool, typer.Option("--tiny", help="Synthetic two-view dot and a small network (tests).")] = False,
+) -> None:
+    """Does the training seed decide which camera a robot policy reads? (Offline; needs lerobot==0.7.0.)
+
+    Trains LeRobot's ACT several times on the same two-camera recordings, changing only the seed, then shows each copy
+    different moments in the two cameras and measures which one its actions follow. Verdict rule fixed in
+    `camera_luck.py`. Never a finding.
+    """
+    import torch
+
+    from interpretableintelligence import camera_luck as cl
+    from interpretableintelligence.device import pick_device
+
+    try:
+        if tiny:
+            data, settings, device = cl.tiny_data(), cl.TINY_SETTINGS, torch.device("cpu")
+        else:
+            data = cl.load(dataset, tuple(camera) if camera else None, out / "cache")
+            settings = cl.Settings(seeds=seeds, steps=steps, batch=batch, lr=lr, state=state, pretrained=pretrained)
+            device = pick_device()
+        result = cl.run(data, out, settings, device, info={"dataset": "tiny" if tiny else dataset}, log=typer.echo)
+    except (ValueError, TypeError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"verdict: {result['verdict']} ({result['why']})")
+    typer.echo(f"wrote {out}")
+
+
 @app.command("safety-gate")
 def safety_gate_cmd(
     out: Annotated[Path, typer.Option("--out", help="Directory for updates.jsonl and safety_gate.json. Rerun to resume.")],
