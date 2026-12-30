@@ -120,6 +120,13 @@ def _nav(current: str) -> str:
     return "".join(parts)
 
 
+# Vercel Web Analytics (cookieless page views, served by Vercel itself; counts only on the deployed site).
+ANALYTICS = (
+    '<script>window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };</script>\n'
+    '  <script defer src="/_vercel/insights/script.js"></script>'
+)
+
+
 def _page(title: str, current: str, body: str, description: str = "", wide: bool = False) -> str:
     meta = f'\n  <meta name="description" content="{escape(description)}">' if description else ""
     return f"""<!DOCTYPE html>
@@ -131,6 +138,7 @@ def _page(title: str, current: str, body: str, description: str = "", wide: bool
   <title>{escape(title)}</title>{meta}
   <link rel="stylesheet" href="/static/site.css">
   <link rel="icon" href="/favicon.ico">
+  {ANALYTICS}
 </head>
 <body>
   {site_header(current)}
@@ -235,7 +243,7 @@ def _hero_words(sparse: dict, vocab: list[str]) -> list[list]:
 def _hero_card(flip: dict) -> str:
     """The home picture's answer card: what the model sees, and the feature and a random one to drop
     onto the picture (static/drop.js, the playground's own card). The words are its baked answers;
-    without scripts the card shows them with the feature on."""
+    it opens as it is, with nothing on (also without scripts), and the word kept in view."""
     data = {
         "word": flip["word"],
         "states": {"as": flip["words"]["before"], "now": flip["words"]["after"], "ctl": flip["words"]["control"]},
@@ -245,7 +253,7 @@ def _hero_card(flip: dict) -> str:
         f'<span class="dw{" t" if w == flip["word"] else ""}" style="font-size:{15 + 41 * p ** 0.5:.1f}px">{escape(w)}'
         + (f"<small>{escape(_pct(p))}</small>" if w == flip["word"] else "")
         + "</span>"
-        for w, p in flip["words"]["after"][:6]
+        for w, p in _shown(flip["words"]["before"], flip["word"])
     )
     blob = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
     return (
@@ -253,6 +261,14 @@ def _hero_card(flip: dict) -> str:
         f'<script type="application/json" id="hero-data">{blob}</script>'
         '<script type="module" src="/static/hero.js"></script>'
     )
+
+
+def _shown(words: list[list], word: str) -> list[list]:
+    """The card's six likeliest words, plus the word it is about when it is not among them (as drop.js)."""
+    shown = words[:6]
+    if all(w != word for w, _ in shown):
+        shown = shown + [next((x for x in words if x[0] == word), [word, 0.0])]
+    return shown
 
 
 def _pct(p: float) -> str:

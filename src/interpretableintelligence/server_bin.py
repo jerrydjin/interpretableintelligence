@@ -75,11 +75,13 @@ def find_server(*, build: bool = True) -> Path:
 
 def _cargo_build() -> Path:
     command = ["cargo", "build", "-p", NAME]
+    built = REPO_ROOT / "target" / "debug" / NAME
+    if not built.is_file():
+        print("building the viewer with cargo (first run only, about a minute)", file=sys.stderr, flush=True)
     done = subprocess.run(command, cwd=REPO_ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     if done.returncode != 0:
         tail = "\n".join(done.stderr.strip().splitlines()[-15:])
         raise ServerNotFound(f"`{' '.join(command)}` failed:\n{tail}")
-    built = REPO_ROOT / "target" / "debug" / NAME
     if not built.is_file():
         raise ServerNotFound(f"cargo finished but {built} is missing")
     return built

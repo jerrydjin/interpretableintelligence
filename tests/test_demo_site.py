@@ -34,7 +34,7 @@ def _css_refs(text: str) -> list[str]:
 
 
 def _resolve(page: Path, ref: str) -> Path | None:
-    if ref.startswith(SKIP_PREFIXES) or ref.startswith(("http://", "https://")):
+    if ref.startswith(SKIP_PREFIXES) or ref.startswith(("http://", "https://", "/_vercel/")):
         return None
     if ref.startswith("/"):
         return ROOT / ref.lstrip("/")
@@ -114,6 +114,18 @@ def test_every_page_shares_one_header_and_one_stylesheet():
     assert not (ROOT / "static" / "style.css").exists()
 
 
+def test_every_page_loads_vercel_analytics_once():
+    from interpretableintelligence.export_site import ANALYTICS
+
+    for path in ROOT.rglob("*.html"):
+        page = path.read_text(encoding="utf-8")
+        if 'http-equiv="refresh"' in page:
+            continue
+        assert page.count('src="/_vercel/insights/script.js"') == 1, path
+        head = page.split("</head>", 1)[0]
+        assert ANALYTICS in head, path
+
+
 def test_cut_pages_forward_to_where_they_went():
     from interpretableintelligence.export_site import REDIRECTS
 
@@ -154,9 +166,10 @@ def test_home_leads_with_the_switch():
         assert [p for _, p in data["states"][kind]] == sorted(got.values(), reverse=True)
         assert set(got) == {vocab[int(i)] for i in sparse}
     assert data["states"]["now"][0][0] == word  # with the feature on, it is the word it sees most
-    # Without scripts the card still shows the answer with the feature on.
+    # The card opens as it is, nothing on (also without scripts): the word is there, still unlikely.
     card = re.search(r'data-testid="hero-card">(.*?)</div></div>', page, re.S).group(1)
-    assert word in card and escape(_pct(flip["boost"][w])) in card
+    assert word in card and escape(_pct(flip["prob"][w])) in card and escape(_pct(flip["boost"][w])) not in card
+    assert "kind: null" in (ROOT / "static" / "hero.js").read_text(encoding="utf-8")
     # Each feature is shown by where it lights up in other photos (the playground's gallery crops):
     # the one turned on and the random one, so a visitor sees what each is, not only a number.
     firsts = json.loads((pack_dir / "gallery" / "firsts.json").read_text(encoding="utf-8"))

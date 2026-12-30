@@ -20,6 +20,9 @@ crc32fast = "1"
 clap = { version = "4", features = ["derive", "env"] }
 flate2 = "1"
 duckdb = { version = "1.20000.1", features = ["download-lib"] }
+# Direct dependency only so cargo runs its build script (which downloads libduckdb) before ours,
+# which looks for that library to set the rpath. Without it a first clean build could link no rpath.
+libduckdb-sys = "1.20000.1"
 http-body-util = "0.1"
 include_dir = "0.7"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }

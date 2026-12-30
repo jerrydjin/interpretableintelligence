@@ -158,12 +158,12 @@ def format_report(report: dict) -> str:
 
 def sae_dictionary_size(adapter_name: str, d_model: int, requested: int | None = None) -> int:
     """SAE width. ``fake`` and ``vjepa2`` keep the 12-feature acceptance dictionary;
-    a real model behind ``hf`` gets ``HF_SAE_EXPANSION`` features per activation dimension."""
+    a real model behind ``hf`` or ``lerobot`` gets ``HF_SAE_EXPANSION`` features per activation dimension."""
     if requested is not None:
         if int(requested) < 1:
             raise ValueError(f"--sae-features must be >= 1, got {requested}")
         return int(requested)
-    if adapter_name.startswith("hf:"):
+    if adapter_name.startswith(("hf:", "lerobot:")):
         return HF_SAE_EXPANSION * int(d_model)
     return SAEConfig(d_model=int(d_model)).n_features
 
@@ -178,7 +178,7 @@ def sae_config_for(adapter_name: str, d_model: int, seed: int, requested: int | 
     TopK fixes sparsity directly and needs neither term.
     """
     n_features = sae_dictionary_size(adapter_name, d_model, requested)
-    if not adapter_name.startswith("hf:") and n_features <= SCORE_ALL_MAX_FEATURES:
+    if not adapter_name.startswith(("hf:", "lerobot:")) and n_features <= SCORE_ALL_MAX_FEATURES:
         return SAEConfig(d_model=int(d_model), n_features=n_features, seed=int(seed))
     return SAEConfig(
         d_model=int(d_model),
@@ -380,6 +380,7 @@ def execute_pipeline(
         "score",
         stats_sha=file_sha256(stats_path),
         prefilter=prefilter,
+        shortlist_rule=SHORTLIST_RULE,
         extra_effects=list(extra_effects),
         **_concept_inputs(adapter.name, concepts_file, tiny),
     )
@@ -1706,14 +1707,14 @@ def _wait_health(url: str) -> dict:
 def concept_labelling(adapter_name: str, tiny: bool = False) -> str | None:
     """How a real model's features get CLIP concept labels.
 
-    ``"dense"``: per-patch concept maps (``hf`` and ``vjepa2``, whose tokens
-    are image patches). ``"window"``: one whole-frame score per window
+    ``"dense"``: per-patch concept maps (``hf``, ``lerobot`` and ``vjepa2``, whose
+    tokens are image patches). ``"window"``: one whole-frame score per window
     (``groot``, whose tokens are state and action steps). ``None``: the fake
     adapter's planted cues, or no labels for a random stand-in.
     """
     if tiny:
         return None
-    if adapter_name.startswith("hf:") or adapter_name == "vjepa2":
+    if adapter_name.startswith(("hf:", "lerobot:")) or adapter_name == "vjepa2":
         return "dense"
     if adapter_name.startswith("groot:") and adapter_name != "groot:tiny":
         return "window"
@@ -1776,6 +1777,12 @@ def _autointerp_label(client, adapter, sae, meta, out: Path, labels: list[dict],
     return [dict(evidence, features=[])] + list(evidence["features"])
 
 
+# Bump when the rule for which features get the causal checks changes, so a run scored under the old rule
+# with the same --prefilter is scored again instead of keeping its scoreboard. v2: the K highest-attribution
+# features that can still be verified (v1: the top K, then only the verifiable ones among them).
+SHORTLIST_RULE = "verifiable-top-k-v2"
+
+
 def _causal_shortlist(
     adapter, sae, meta, out: Path, labels: list[dict], ranked_ids, k: int | None, free_ok: list[bool], device, seed, log
 ) -> set[int] | None:
@@ -1783,15 +1790,17 @@ def _causal_shortlist(
 
     The causal checks are the expensive part of scoring: a feature that passes
     them costs ``N_RANDOM_FEATURES`` edited forwards of every held-out window.
-    A shortlisted feature that already fails a check that needs no ablation
-    (unusable SAE, too few distinct clips, present at random init, label not
-    holding) cannot be verified whatever its controls say, so its slot is not
-    spent: it stays unmeasured, like a feature outside the shortlist. No gate
-    changes, and the features that end up ``real`` are the same ones.
+    A feature that already fails a check that needs no ablation (unusable SAE,
+    too few distinct clips, present at random init, label not holding) cannot
+    be verified whatever its controls say, so the ``k`` slots go to the
+    features with the largest attribution among those that still can be. On a
+    robot model the very top of the attribution ranking is often unlabelled,
+    and a shortlist cut from it first would measure nothing verifiable. No
+    gate changes: every feature is judged by the same checks.
 
-    With a vision-model key the shortlist is relabelled first, so the label
-    check is known before any ablation. When no shortlisted feature can be
-    verified, the whole shortlist is scored as before, so the run still ends
+    With a vision-model key the top ``k`` by attribution are relabelled first,
+    so their label check is known before any ablation. When no feature can be
+    verified, the top ``k`` by attribution are scored, so the run still ends
     with causal numbers to explore.
     """
     from interpretableintelligence.autointerp import MAX_FEATURES
@@ -1810,16 +1819,16 @@ def _causal_shortlist(
         log(f"score: auto-interp labels from {client.name} for {len(top)} features")
         evidence = _autointerp_label(client, adapter, sae, meta, out, labels, top, device, seed, log) or []
     _write_autointerp(out, evidence)
-    verifiable = [fid for fid in top if free_ok[fid] and labels[fid]["label_holds_heldout"]]
+    verifiable = [int(fid) for fid in ranked_ids if free_ok[fid] and labels[fid]["label_holds_heldout"]][:k]
     if verifiable:
         log(
-            f"score: {len(verifiable)} of the {len(top)} shortlisted features pass every check that needs no "
-            f"ablation; running the causal checks on them: {verifiable}"
+            f"score: running the causal checks on the {len(verifiable)} features with the largest attribution "
+            f"that pass every check needing no ablation: {verifiable}"
         )
         return set(verifiable)
     log(
-        "score: no shortlisted feature passes the checks that need no ablation (usable SAE, distinct clips, "
-        f"absent at random init, label holds), so none can be verified. Scoring all {len(top)} to explore."
+        "score: no feature passes the checks that need no ablation (usable SAE, distinct clips, "
+        f"absent at random init, label holds), so none can be verified. Scoring the top {len(top)} to explore."
     )
     return set(top)
 

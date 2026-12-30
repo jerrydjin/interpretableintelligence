@@ -114,7 +114,10 @@ def generate_clips_cmd(
 @app.command("get-clips")
 def get_clips_cmd(
     out: Annotated[Path, typer.Option("--out", help="Directory to write the clips into.")] = Path("clips/droid"),
-    n: Annotated[int, typer.Option("--n", min=1, max=100, help="Number of clips, one per robot episode. `ii run` needs at least 20.")] = 100,
+    n: Annotated[
+        int | None,
+        typer.Option("--n", min=1, max=900, help="Number of clips, one per robot episode (default 100, the most without --new-episodes; 30 with --dataset). `ii run` needs at least 20."),
+    ] = None,
     seconds: Annotated[float, typer.Option("--seconds", min=0.5, help="Length of each clip.")] = 4.0,
     with_states: Annotated[
         bool,
@@ -123,17 +126,43 @@ def get_clips_cmd(
             help="Also save each clip's per-frame arm pose as <clip>.states.npy (for `ii action-effects`).",
         ),
     ] = False,
+    new_episodes: Annotated[
+        bool,
+        typer.Option(
+            "--new-episodes",
+            help="Take the clips from the full DROID dataset, leaving out the 100 episodes used by default: fresh data to "
+            "test something you found on those. Downloads about 2 GB.",
+        ),
+    ] = False,
+    dataset: Annotated[
+        str | None,
+        typer.Option(
+            "--dataset",
+            help="Instead of DROID: whole episodes of a LeRobot dataset (e.g. lerobot/pusht), one clip per episode, "
+            "for `ii run lerobot` with a policy trained on it. Needs LeRobot 0.7.",
+        ),
+    ] = None,
+    camera: Annotated[
+        str | None,
+        typer.Option("--camera", help="--dataset: the camera to save (default the dataset's first)."),
+    ] = None,
 ) -> None:
     """Download real robot video to try a real model on: short clips from DROID (MIT licence).
 
     One 175 MB download, cached after the first time. Each clip is cut from the middle of a robot
-    episode in a real kitchen or office and saved as an mp4.
+    episode in a real kitchen or office and saved as an mp4. With --dataset, whole episodes of a
+    LeRobot dataset instead, to run a robot policy on its own episodes.
     """
     from interpretableintelligence.first_run import cli_command
-    from interpretableintelligence.sample_clips import DATASET, LICENSE, fetch_droid_clips
+    from interpretableintelligence.sample_clips import DATASET, FULL_DATASET, FULL_LICENSE, LICENSE, fetch_droid_clips
+
+    if dataset is not None:
+        _get_lerobot_episodes(dataset, out, n or 30, camera)
+        return
+    n = n or 100
 
     try:
-        entries = fetch_droid_clips(out, n=n, seconds=seconds, say=typer.echo, with_states=with_states)
+        entries = fetch_droid_clips(out, n=n, seconds=seconds, say=typer.echo, with_states=with_states, new_episodes=new_episodes)
     except (ValueError, RuntimeError, OSError) as exc:
         typer.echo(f"error: {exc}", err=True)
         if "connection" in str(exc).lower() or "internet" in str(exc).lower():
@@ -143,7 +172,7 @@ def get_clips_cmd(
             )
         raise typer.Exit(code=1) from exc
     ii = cli_command()
-    typer.echo(f"wrote {len(entries)} clips from {DATASET} ({LICENSE} licence) to {out}")
+    typer.echo(f"wrote {len(entries)} clips from {FULL_DATASET if new_episodes else DATASET} ({FULL_LICENSE if new_episodes else LICENSE} licence) to {out}")
     typer.echo("")
     if len(entries) < MIN_CLIPS:
         typer.echo(f"Note: `{ii} run` needs at least {MIN_CLIPS} clips. Run this again with --n {MIN_CLIPS} or more first.")
@@ -176,6 +205,14 @@ def _adapter_name(adapter: str, model: str | None, blocks: str | None, tiny: boo
         if model and Path(model).expanduser().is_dir():
             model = str(Path(model).expanduser().resolve())
         return groot_spec(model, tiny=tiny)
+    if adapter == "lerobot":
+        from interpretableintelligence.adapters.lerobot import make_spec as lerobot_spec
+
+        if not model:
+            raise ValueError("the lerobot adapter needs --model, e.g. --model lerobot/diffusion_pusht")
+        if Path(model).expanduser().is_dir():
+            model = str(Path(model).expanduser().resolve())
+        return lerobot_spec(model, blocks)
     if adapter == "hf":
         from interpretableintelligence.adapters.hf import make_spec
 
@@ -186,7 +223,7 @@ def _adapter_name(adapter: str, model: str | None, blocks: str | None, tiny: boo
             model = str(local.resolve())  # explain and the playground reload it from any cwd
         return make_spec(model, blocks)
     if model or blocks:
-        raise ValueError("--model and --blocks only apply to the hf and groot adapters")
+        raise ValueError("--model and --blocks only apply to the hf, lerobot and groot adapters")
     return adapter
 
 
@@ -199,14 +236,43 @@ def _default_layer(adapter: str) -> int:
         from interpretableintelligence.adapters.hf import middle_block
 
         return middle_block(adapter)
+    if adapter.startswith("lerobot:"):
+        from interpretableintelligence.adapters.lerobot import default_layer
+
+        return default_layer(adapter)
     return DEFAULT_LAYER
+
+
+def _get_lerobot_episodes(dataset: str, out: Path, n: int, camera: str | None) -> None:
+    from interpretableintelligence.adapters.lerobot import fetch_episodes
+    from interpretableintelligence.first_run import cli_command
+
+    if out == Path("clips/droid"):
+        out = Path("clips") / dataset.rsplit("/", 1)[-1]
+    typer.echo(f"writing {n} episodes of {dataset} to {out}")
+    try:
+        entries = fetch_episodes(dataset, out, n=n, camera=camera, say=typer.echo)
+    except (ValueError, RuntimeError, OSError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    ii = cli_command()
+    typer.echo(f"wrote {len(entries)} episodes ({entries[0]['camera']}) to {out}")
+    if len(entries) < MIN_CLIPS:
+        typer.echo(f"Note: `{ii} run` needs at least {MIN_CLIPS} clips. Run this again with --n {MIN_CLIPS} or more first.")
+    typer.echo("")
+    typer.echo("Next, find the features a policy trained on this dataset uses, for example:")
+    policy = "lerobot/diffusion_pusht" if dataset == "lerobot/pusht" else "<policy id>"
+    typer.echo(f"  {ii} run lerobot --model {policy} --clips {out} --out runs/{out.name} --no-score --steer")
 
 
 @app.command()
 def run(
     adapter: Annotated[
         str,
-        typer.Argument(help="Adapter: fake, vjepa2, hf (any Hugging Face vision model; pass --model), or groot (NVIDIA GR00T N1.7)."),
+        typer.Argument(
+            help="Adapter: fake, vjepa2, hf (any Hugging Face vision model; pass --model), "
+            "lerobot (a LeRobot diffusion or ACT robot policy on its own episodes; pass --model), or groot (NVIDIA GR00T N1.7)."
+        ),
     ],
     clips: Annotated[Path, typer.Option("--clips", file_okay=False, help="Clip directory (at least 20 clips).")],
     out: Annotated[Path, typer.Option("--out", help="Run folder, e.g. runs/demo.")],
@@ -215,16 +281,21 @@ def run(
         typer.Option(
             "--model",
             help="hf: Hugging Face model id or local directory, e.g. facebook/dinov2-small. "
+            "lerobot: policy id, e.g. lerobot/diffusion_pusht. "
             "groot: LeRobot GR00T checkpoint (default nvidia/gr00t17-lerobot-libero_10-640).",
         ),
     ] = None,
     blocks: Annotated[
         str | None,
-        typer.Option("--blocks", help="hf only: dotted path to the transformer block list, when auto-detection picks the wrong one."),
+        typer.Option(
+            "--blocks",
+            help="hf: dotted path to the transformer block list, when auto-detection picks the wrong one. "
+            "lerobot: dotted path to the module whose children --layer counts (default: the image encoder's backbone).",
+        ),
     ] = None,
     layer: Annotated[
         int | None,
-        typer.Option("--layer", min=0, help=f"Layer to instrument. Default {DEFAULT_LAYER}; for hf, the middle block; for groot, DiT block 5."),
+        typer.Option("--layer", min=0, help=f"Layer to instrument. Default {DEFAULT_LAYER}; for hf, the middle block; for lerobot, the deepest backbone stage with a 6x6+ map; for groot, DiT block 5."),
     ] = None,
     seed: Annotated[int, typer.Option("--seed", help="Split, SAE, and random-feature seed.")] = DEFAULT_SEED,
     heldout_frac: Annotated[
@@ -412,9 +483,26 @@ def run(
     except RemoteSetupError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
-    except (ValueError, RuntimeError, FileNotFoundError, OSError) as exc:
-        typer.echo(f"error: {exc}", err=True)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, ImportError) as exc:
+        typer.echo(f"error: {exc}{_where(exc)}", err=True)
         raise typer.Exit(code=1) from exc
+
+
+def _where(exc: BaseException) -> str:
+    """`` (at file.py:123)`` for the innermost frame, so a one-line error still says where it came from.
+
+    ``II_DEBUG=1`` prints the whole traceback instead."""
+    import os
+    import traceback
+
+    if os.environ.get("II_DEBUG"):
+        traceback.print_exception(exc)
+        return ""
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return ""
+    last = frames[-1]
+    return f" (at {Path(last.filename).name}:{last.lineno}; II_DEBUG=1 shows the full traceback)"
 
 
 @app.command("cache")
@@ -1289,6 +1377,80 @@ def novelty_trace_cmd(
     typer.echo(f"wrote {out}")
 
 
+@app.command("gripper-scale")
+def gripper_scale_cmd(
+    clips: Annotated[
+        Path,
+        typer.Option("--clips", exists=True, file_okay=False, help="Clips from `ii get-clips --with-states` (video plus arm poses)."),
+    ],
+    out: Annotated[Path, typer.Option("--out", help="Directory for gripper_scale.json.")],
+    models: Annotated[str, typer.Option("--models", help="RoboJEPA checkpoints, comma separated: a size, or size@thousands of steps (2b@50).")] = "22m,300m,2b",
+    code_dir: Annotated[Path | None, typer.Option("--code-dir", help="Checkout of github.com/facebookresearch/robo_jepa. Not needed with --tiny.")] = None,
+    vjepa2_dir: Annotated[Path | None, typer.Option("--vjepa2-dir", help="Checkout of github.com/facebookresearch/vjepa2 (the encoder's code).")] = None,
+    weights: Annotated[Path | None, typer.Option("--weights", help="Folder with Meta's checkpoints under their own file names (cooldown_2b_450k.pth.tar, vjepa2_1_vitG_384.pt).")] = None,
+    download: Annotated[bool, typer.Option("--download", help="Fetch missing checkpoints from Meta into --weights (CC BY-NC-SA 4.0), keeping only the weights this needs.")] = False,
+    latents: Annotated[Path | None, typer.Option("--latents", help="Safetensors file to keep the encoded frames in, so more checkpoints can be scored without the encoder.")] = None,
+    control: Annotated[str, typer.Option("--control", help="Size to also score with untrained weights ('' for none).")] = "300m",
+    tiny: Annotated[bool, typer.Option("--tiny", help="Random CPU stand-ins (tests).")] = False,
+    max_clips: Annotated[int | None, typer.Option("--max-clips", min=1, help="Use only the first N clips.")] = None,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for the bootstrap and the untrained predictor.")] = 0,
+    bootstrap: Annotated[int, typer.Option("--bootstrap", min=1, help="Episode bootstrap resamples.")] = 2000,
+) -> None:
+    """When does a robot world model start to see its own gripper? (Offline, recorded DROID video.)
+
+    Runs `ii gripper-probe`'s gripper moments through several sizes or training steps of RoboJEPA, which all
+    share one frozen encoder, with an arm-direction check on each. The verdict rule is fixed in the code.
+    """
+    from functools import partial
+
+    from interpretableintelligence.adapters.robojepa import model as rj
+    from interpretableintelligence.adapters.vjepa2ac.model import tiny_world_model
+    from interpretableintelligence.device import pick_device
+    from interpretableintelligence.worldmodel import gripper_scale as gs
+    from interpretableintelligence.worldmodel.action_effects import TRAIN_FPS, load_trajectories
+
+    try:
+        if tiny:
+            encoder = partial(tiny_world_model, seed=seed)
+            predictors = [encoder, partial(tiny_world_model, seed=seed, action_tokens=range(8))]
+        else:
+            if code_dir is None or weights is None:
+                raise ValueError("--code-dir (a checkout of github.com/facebookresearch/robo_jepa) and --weights are required")
+            device = pick_device()
+            picks = sorted((rj.parse_checkpoint(m) for m in models.split(",") if m.strip()), key=lambda p: (rj.PARAMS[p[0]], p[1]))
+            files = [weights / rj.checkpoint_name(*p) for p in picks]
+            encoder_file = weights / rj.ENCODER_URL.rsplit("/", 1)[-1]
+            if download:
+                for p, f in zip(picks, files, strict=True):
+                    rj.fetch_weights(rj.checkpoint_url(*p), f, rj.PREDICTOR_KEYS, say=typer.echo)
+                if latents is None or not latents.exists():
+                    rj.fetch_weights(rj.ENCODER_URL, encoder_file, rj.ENCODER_KEYS, say=typer.echo)
+            absent = [f.name for f in files if not f.is_file()]
+            if absent:
+                raise FileNotFoundError(f"not in {weights}: {', '.join(absent)} (add --download to fetch them)")
+            predictors = [partial(rj.load_predictor, *p, device, code_dir=code_dir, checkpoint=f) for p, f in zip(picks, files, strict=True)]
+            if control:
+                predictors.append(partial(rj.load_predictor, *rj.parse_checkpoint(control), device, code_dir=code_dir, random_predictor=True, seed=seed))
+
+            def encoder():
+                if vjepa2_dir is None:
+                    raise ValueError("--vjepa2-dir is required: a checkout of github.com/facebookresearch/vjepa2")
+                return rj.encoder_only(device, vjepa2_dir=vjepa2_dir, checkpoint=encoder_file)
+
+        trajectories = load_trajectories(clips, max_clips=max_clips)
+        if not trajectories:
+            raise ValueError(f"no usable clips in {clips}")
+        result = gs.run_gripper_scale(encoder, predictors, trajectories, out, step_s=rj.STEP_S, fps=TRAIN_FPS, n_boot=bootstrap,
+                                      seed=seed, latents_file=latents, say=typer.echo)
+    except (ValueError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"verdict: {result['verdict']}")
+    if "notices" in result:
+        typer.echo(f"larger model notices the gripper more (counts only on --new-episodes clips): {result['notices']['answer']}")
+    typer.echo(f"wrote {out}")
+
+
 @app.command("gripper-trace")
 def gripper_trace_cmd(
     clips: Annotated[
@@ -1522,6 +1684,54 @@ def gripper_sae_cmd(
         c, r = arm["consistency"], arm["recovered"]
         typer.echo(f"  {name:24s} consistency {c['value']:.3f} [{c['lo']:.3f}, {c['hi']:.3f}]  recovered {r['value']:+.4f} [{r['lo']:+.4f}, {r['hi']:+.4f}]")
     typer.echo(f"wrote {out}")
+
+
+@app.command("check-policy")
+def check_policy_cmd(
+    policy: Annotated[str, typer.Argument(help="A LeRobot policy: a Hugging Face id or a local folder.")],
+    dataset: Annotated[str, typer.Option("--dataset", help="LeRobot dataset with the robot's recorded episodes.")],
+    out: Annotated[Path, typer.Option("--out", help="Directory for index.html and check_policy.json.")] = Path("runs/check-policy"),
+    root: Annotated[Path | None, typer.Option("--root", help="Local copy of the dataset.")] = None,
+    rename: Annotated[list[str] | None, typer.Option("--rename", help="dataset_name=policy_name, when a camera has another name. Repeatable.")] = None,
+    episodes: Annotated[int, typer.Option("--episodes", min=2, help="Episodes to take frames from, spread over the dataset.")] = 16,
+    per_episode: Annotated[int, typer.Option("--per-episode", min=1, help="Frames per episode.")] = 2,
+    batch: Annotated[int, typer.Option("--batch", min=1, help="Frames per forward pass.")] = 16,
+    blank: Annotated[list[str] | None, typer.Option("--blank", help="Make the policy ignore this input first, to see that the check notices. Repeatable.")] = None,
+    seed: Annotated[int, typer.Option("--seed", help="Seed for frames, swaps and the policy's sampling noise.")] = 0,
+) -> None:
+    """What does a robot policy actually use? One page, from episodes you already recorded, no robot needed.
+
+    Swaps each camera, the arm state and the instruction with another episode's and measures how far the actions
+    move; covers the picture square by square; and checks the setup (missing inputs, wrong normalisation, actions
+    out of range). It measures actions on recorded frames, not success. Needs LeRobot 0.7.
+    """
+    from interpretableintelligence import policy_check as pc
+
+    try:
+        from interpretableintelligence.adapters.lerobot_check import LeRobotPolicy, load_states
+        from interpretableintelligence.device import pick_device
+
+        pairs = dict(_rename_pair(r) for r in rename or [])
+        model = LeRobotPolicy(policy, pick_device(), rename=pairs)
+        states, setup = load_states(model, dataset, root=str(root) if root else None, episodes=episodes, per_episode=per_episode,
+                                    seed=seed, say=typer.echo)
+        target = pc.Ignoring(model, blank) if blank else model
+        result = pc.run(target, states, out, setup=setup, name=policy, batch=batch, seed=seed, say=typer.echo)
+    except (ValueError, TypeError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(pc.headline(result))
+    for item in result["setup"]:
+        if not item["ok"]:
+            typer.echo(f"  ! {item['text']}")
+    typer.echo(f"wrote {out / 'index.html'}")
+
+
+def _rename_pair(text: str) -> tuple[str, str]:
+    source, sep, target = text.partition("=")
+    if not sep or not source or not target:
+        raise ValueError(f"--rename takes dataset_name=policy_name, got {text!r}")
+    return source, target
 
 
 @app.command("policy-features")
