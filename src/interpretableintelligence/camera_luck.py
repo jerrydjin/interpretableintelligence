@@ -328,7 +328,8 @@ def run(data: Data, out: Path, s: Settings, device, *, info: dict | None = None,
     """Resumable: a finished copy is one file (``seed-N.json``; for diffusion ``separate-seed-N.json`` and ``shared-seed-N.json``)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    marks = sorted({max(1, s.steps * p // 100) for p in (2, 5, 10, 25, 50)})
+    # One check of a full-size Diffusion Policy takes minutes on a laptop, so it is checked at the end only.
+    marks = sorted({max(1, s.steps * p // 100) for p in (2, 5, 10, 25, 50)}) if s.policy == "act" else []
     arms = {"": s} if s.policy == "act" else {"separate-": replace(s, shared=False), "shared-": replace(s, shared=True)}
     finals: dict[str, list[dict]] = {k: [] for k in arms}
     for seed in range(s.seeds):
