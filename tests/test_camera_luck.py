@@ -76,3 +76,4 @@ def test_tiny_diffusion_run(tmp_path):
     o, m = cl.pairs(data, 4)
     again = [cl.answers(a, data, s, o, m, torch.device("cpu")) for _ in range(2)]
     assert torch.equal(*again)  # same pictures, same answer
+    assert not torch.equal(again[0], cl.answers(a, data, s, o, m, torch.device("cpu"), draw=1))

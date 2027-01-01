@@ -194,11 +194,12 @@ def _targets(data: Data, idx: np.ndarray, chunk: int, device, start: int = 0) ->
 
 
 @torch.no_grad()
-def answers(policy, data: Data, s: Settings, a: np.ndarray, b: np.ndarray, device, batch: int = 32) -> torch.Tensor:
+def answers(policy, data: Data, s: Settings, a: np.ndarray, b: np.ndarray, device, batch: int = 32, draw: int = 0) -> torch.Tensor:
+    """The policy's action chunk for camera 0 at ``a`` and camera 1 at ``b``; ``draw`` picks diffusion's starting noise."""
     policy.eval()
     if s.policy == "diffusion":
         centre, half = _range(data)
-        noise = torch.randn(len(a), DIFFUSION["horizon"], data.action.shape[1], generator=torch.Generator().manual_seed(0))
+        noise = torch.randn(len(a), DIFFUSION["horizon"], data.action.shape[1], generator=torch.Generator().manual_seed(draw))
         out = [policy.predict_action_chunk(_batch(data, s, a[i : i + batch], b[i : i + batch], device), noise=noise[i : i + batch]).float().cpu()
                for i in range(0, len(a), batch)]
         return torch.cat(out) * half + centre
