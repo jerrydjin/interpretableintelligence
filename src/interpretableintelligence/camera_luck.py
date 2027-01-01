@@ -18,6 +18,14 @@ Method (fixed in this file before any real run):
 * Reported beside it, not part of the verdict: how many seeds read a dimension from one camera only (share at least
   ``ONE`` or at most 1 - ``ONE``), and the share early in training.
 
+``--policy diffusion`` asks a second question on LeRobot's Diffusion Policy: does giving each camera its own picture
+network (``use_separate_rgb_encoder_per_camera``, LeRobot's default) let the seed pick the camera? Every seed is trained
+twice, with the setting on and off; all else is equal. Verdict (fixed before any real run): ``yes`` when the copies with
+separate networks get ``yes`` by the rule above and the range of shares with one shared network is at most half as wide;
+``no`` when the separate copies get ``no``, or the shared range is at least as wide as theirs; ``unclear`` otherwise, and
+whenever fewer than ``MIN_SEEDS`` copies of either kind pass the gate. Answers are sampled with 10 deterministic DDIM
+steps from the same starting noise for all four picture combinations, so only the pictures can move them.
+
 By default the policy gets no joint numbers, so the cameras are its only source for where the arm is; ``--state`` adds
 them, as LeRobot's default does. Offline: it measures actions on recorded frames, not success. Never a finding.
 """
@@ -27,7 +35,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -46,6 +54,11 @@ RULE = (
     f"{YES_RANGE} apart, intervals disjoint, either side of 0.5; no: range < {NO_RANGE} or all intervals on one side of "
     "0.5; else unclear"
 )
+PAIR_RULE = (
+    f"separate networks: {RULE}; yes: separate is yes and the shared range is at most half the separate range; no: separate "
+    "is no or the shared range is at least as wide; else unclear"
+)
+DIFFUSION = {"horizon": 64, "n_obs_steps": 2, "n_action_steps": 32}  # LeRobot 0.7's defaults
 IMAGENET = (torch.tensor([0.485, 0.456, 0.406]), torch.tensor([0.229, 0.224, 0.225]))
 
 
@@ -60,6 +73,8 @@ class Settings:
     state: bool = False
     pretrained: bool = True
     small: bool = False  # a narrow network, for tests
+    policy: str = "act"  # or "diffusion"
+    shared: bool = False  # diffusion: one picture network for both cameras instead of one each
 
 
 @dataclass
@@ -74,7 +89,8 @@ class Data:
     def __post_init__(self) -> None:
         change = np.flatnonzero(np.diff(self.episode)) + 1
         ends = np.r_[change, len(self.episode)]
-        self.last = np.repeat(ends - 1, np.diff(np.r_[0, ends]))
+        starts = np.r_[0, change]
+        self.first, self.last = np.repeat(starts, ends - starts), np.repeat(ends - 1, ends - starts)
         order = np.unique(self.episode)
         self.held = np.isin(self.episode, order[HOLD - 1 :: HOLD])
 
@@ -123,6 +139,8 @@ def load(dataset: str, cameras: tuple[str, str] | None, cache: Path, height: int
 
 
 def build(data: Data, s: Settings):
+    if s.policy == "diffusion":
+        return _build_diffusion(data, s)
     from lerobot.configs.types import FeatureType, PolicyFeature
     from lerobot.policies.act.configuration_act import ACTConfig
     from lerobot.policies.act.modeling_act import ACTPolicy
@@ -137,24 +155,53 @@ def build(data: Data, s: Settings):
     return ACTPolicy(config)
 
 
+def _build_diffusion(data: Data, s: Settings):
+    from lerobot.configs.types import FeatureType, PolicyFeature
+    from lerobot.policies.diffusion.configuration_diffusion import DiffusionConfig
+    from lerobot.policies.diffusion.modeling_diffusion import DiffusionPolicy
+
+    inputs = {f"observation.images.{i}": PolicyFeature(FeatureType.VISUAL, tuple(data.frames.shape[2:])) for i in (0, 1)}
+    # LeRobot's Diffusion Policy needs a state entry; without ``state`` it is one number that is always 0.
+    inputs["observation.state"] = PolicyFeature(FeatureType.STATE, (data.state.shape[1] if s.state else 1,))
+    small = {"down_dims": (16, 32), "spatial_softmax_num_keypoints": 4} if s.small else {}
+    return DiffusionPolicy(DiffusionConfig(
+        input_features=inputs, output_features={"action": PolicyFeature(FeatureType.ACTION, (data.action.shape[1],))},
+        use_separate_rgb_encoder_per_camera=not s.shared, noise_scheduler_type="DDIM", num_inference_steps=10, device="cpu",
+        pretrained_backbone_weights="ResNet18_Weights.IMAGENET1K_V1" if s.pretrained else None, **DIFFUSION, **small))
+
+
+def _range(data: Data) -> tuple[torch.Tensor, torch.Tensor]:
+    """Centre and half width of each action number: diffusion works on [-1, 1]."""
+    lo, hi = data.action.amin(0), data.action.amax(0)
+    return (lo + hi) / 2, ((hi - lo) / 2).clamp(min=1e-3)
+
+
 def _batch(data: Data, s: Settings, a, b, device) -> dict:
     """Camera 0 at moments ``a``, camera 1 at moments ``b``."""
-    mean, std = (x.view(1, 3, 1, 1).to(device) for x in IMAGENET)
+    mean, std = (x.view(3, 1, 1).to(device) for x in IMAGENET)
+    if s.policy == "diffusion":  # the frame before (or the episode's first) and the current one
+        a, b = (np.stack([np.maximum(x - 1, data.first[x]), x], 1) for x in (a, b))
     out = {f"observation.images.{i}": (data.frames[i][idx].to(device).float() / 255 - mean) / std for i, idx in enumerate((a, b))}
     # Without a state input, LeRobot 0.7's ACT still looks this entry up, only to find the device.
-    out["observation.state"] = data.state[a].to(device) if s.state else torch.zeros(len(a), 1, device=device)
+    out["observation.state"] = data.state[a].to(device) if s.state else torch.zeros(*a.shape, 1, device=device)
     return out
 
 
-def _targets(data: Data, idx: np.ndarray, chunk: int, device) -> dict:
-    steps = idx[:, None] + np.arange(chunk)
-    last = data.last[idx][:, None]
-    return {"action": data.action[np.minimum(steps, last)].to(device), "action_is_pad": torch.from_numpy(steps > last).to(device)}
+def _targets(data: Data, idx: np.ndarray, chunk: int, device, start: int = 0) -> dict:
+    steps = idx[:, None] + np.arange(start, start + chunk)
+    first, last = data.first[idx][:, None], data.last[idx][:, None]
+    return {"action": data.action[np.clip(steps, first, last)].to(device), "action_is_pad": torch.from_numpy((steps > last) | (steps < first)).to(device)}
 
 
 @torch.no_grad()
 def answers(policy, data: Data, s: Settings, a: np.ndarray, b: np.ndarray, device, batch: int = 32) -> torch.Tensor:
     policy.eval()
+    if s.policy == "diffusion":
+        centre, half = _range(data)
+        noise = torch.randn(len(a), DIFFUSION["horizon"], data.action.shape[1], generator=torch.Generator().manual_seed(0))
+        out = [policy.predict_action_chunk(_batch(data, s, a[i : i + batch], b[i : i + batch], device), noise=noise[i : i + batch]).float().cpu()
+               for i in range(0, len(a), batch)]
+        return torch.cat(out) * half + centre
     return torch.cat([policy.predict_action_chunk(_batch(data, s, a[i : i + batch], b[i : i + batch], device)).float().cpu()
                       for i in range(0, len(a), batch)])
 
@@ -192,7 +239,7 @@ def measure(policy, data: Data, s: Settings, device) -> dict:
     four = [answers(policy, data, s, a, b, device)[:, :FIRST].mean(1) for a, b in ((o, o), (m, o), (o, m), (m, m))]
     out = shares(*four, data.episode[o])
     check = np.flatnonzero(data.held)[:: max(1, int(data.held.sum()) // 256)]
-    t = _targets(data, check, s.chunk, "cpu")
+    t = _targets(data, check, DIFFUSION["n_action_steps"] if s.policy == "diffusion" else s.chunk, "cpu")
     keep = ~t["action_is_pad"]
     average = data.action[~data.held].mean(0)
     error = (answers(policy, data, s, check, check, device) - t["action"]).abs().mean(-1)[keep].mean()
@@ -206,21 +253,38 @@ def train(data: Data, s: Settings, seed: int, device, *, marks: list[int], log: 
     policy.config.device = str(device)
     rng = np.random.default_rng(seed)
     pool = np.flatnonzero(~data.held)
-    opt = torch.optim.AdamW(policy.parameters(), lr=s.lr, weight_decay=1e-4)
+    schedule = None
+    if s.policy == "diffusion":  # LeRobot's optimizer, warm-up, cosine and skipped last frames
+        pool = pool[data.last[pool] - pool >= 7]
+        opt = torch.optim.Adam(policy.parameters(), lr=s.lr, betas=(0.95, 0.999), weight_decay=1e-6)
+        warm = min(500, max(1, s.steps // 10))
+        schedule = torch.optim.lr_scheduler.LambdaLR(
+            opt, lambda k: (k + 1) / warm if k < warm else 0.5 * (1 + np.cos(np.pi * (k - warm) / max(1, s.steps - warm))))
+        centre, half = (x.to(device) for x in _range(data))
+    else:
+        opt = torch.optim.AdamW(policy.parameters(), lr=s.lr, weight_decay=1e-4)
     rows, started = [], time.perf_counter()
     for step in range(1, s.steps + 1):
         policy.train()
         idx = rng.choice(pool, s.batch)
-        loss, _ = policy.forward({**_batch(data, s, idx, idx, device), **_targets(data, idx, s.chunk, device)})
+        if s.policy == "diffusion":
+            t = _targets(data, idx, DIFFUSION["horizon"], device, start=1 - DIFFUSION["n_obs_steps"])
+            t["action"] = (t["action"] - centre) / half
+        else:
+            t = _targets(data, idx, s.chunk, device)
+        loss, _ = policy.forward({**_batch(data, s, idx, idx, device), **t})
         opt.zero_grad()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(policy.parameters(), 10.0)
         opt.step()
+        if schedule:
+            schedule.step()
         if step in marks or step == s.steps:
             r = {"step": step, "seconds": round(time.perf_counter() - started, 1), **measure(policy, data, s, device)}
             rows.append(r)
             o = r["overall"]
-            log(f"seed {seed} step {step}: {data.cameras[0].split('.')[-1]} share {o['share']:.2f} [{o['lo']:.2f}, {o['hi']:.2f}], "
+            kind = "" if s.policy == "act" else " shared" if s.shared else " separate"
+            log(f"seed {seed}{kind} step {step}: {data.cameras[0].split('.')[-1]} share {o['share']:.2f} [{o['lo']:.2f}, {o['hi']:.2f}], "
                 f"error {r['error']:.2f} of the average action's, {r['seconds']:.0f}s")
     return rows
 
@@ -241,35 +305,55 @@ def verdict(finals: list[dict]) -> dict:
     else:
         name = "unclear"
     dims = [d["share"] for r in ok for d in r["dims"]]
-    return {**out, "verdict": name, "why": f"first camera's share runs from {low['share']:.2f} to {high['share']:.2f} over {len(ok)} seeds",
+    return {**out, "verdict": name, "range": spread, "why": f"first camera's share runs from {low['share']:.2f} to {high['share']:.2f} over {len(ok)} seeds",
             "one_camera_dims": float(np.mean([x >= ONE or x <= 1 - ONE for x in dims]))}
 
 
+def pair_verdict(separate: list[dict], shared: list[dict]) -> dict:
+    """Diffusion Policy: does one picture network per camera let the seed pick the camera, where a shared one does not?"""
+    a, b = verdict(separate), verdict(shared)
+    out = {"rule": PAIR_RULE, "separate": a, "shared": b}
+    if "range" not in a or "range" not in b:
+        return {**out, "verdict": "unclear", "why": f"separate: {a['why']}; shared: {b['why']}"}
+    if a["verdict"] == "no" or b["range"] >= a["range"]:
+        name = "no"
+    elif a["verdict"] == "yes" and b["range"] <= a["range"] / 2:
+        name = "yes"
+    else:
+        name = "unclear"
+    return {**out, "verdict": name, "why": f"separate networks: {a['why']}; one shared network: {b['why']}"}
+
+
 def run(data: Data, out: Path, s: Settings, device, *, info: dict | None = None, log: Callable[[str], None] = print) -> dict:
-    """Resumable: a finished seed is one file ``seed-N.json``."""
+    """Resumable: a finished copy is one file (``seed-N.json``; for diffusion ``separate-seed-N.json`` and ``shared-seed-N.json``)."""
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     marks = sorted({max(1, s.steps * p // 100) for p in (2, 5, 10, 25, 50)})
-    finals = []
+    arms = {"": s} if s.policy == "act" else {"separate-": replace(s, shared=False), "shared-": replace(s, shared=True)}
+    finals: dict[str, list[dict]] = {k: [] for k in arms}
     for seed in range(s.seeds):
-        path = out / f"seed-{seed}.json"
-        if not path.exists():
-            path.write_text(json.dumps(train(data, s, seed, device, marks=marks, log=log), indent=1) + "\n")
-        finals.append(json.loads(path.read_text())[-1])
-    result = {"schema": "camera-luck/v1", **verdict(finals), "cameras": list(data.cameras), "dims": data.names,
-              "finals": finals, "settings": asdict(s), "info": info or {}}
+        for arm, settings in arms.items():
+            path = out / f"{arm}seed-{seed}.json"
+            if not path.exists():
+                path.write_text(json.dumps(train(data, settings, seed, device, marks=marks, log=log), indent=1) + "\n")
+            finals[arm].append(json.loads(path.read_text())[-1])
+    found = verdict(finals[""]) if s.policy == "act" else pair_verdict(finals["separate-"], finals["shared-"])
+    result = {"schema": "camera-luck/v1", **found, "cameras": list(data.cameras), "dims": data.names,
+              "finals": finals[""] if s.policy == "act" else {k.rstrip("-"): v for k, v in finals.items()},
+              "settings": asdict(s), "info": info or {}}
     (out / "camera_luck.json").write_text(json.dumps(result, indent=1) + "\n")
     return result
 
 
-def tiny_data(episodes: int = 10, length: int = 24) -> Data:
-    """Two views of a dot (the second turned 90 degrees); the action is the dot's place."""
+def tiny_data(episodes: int = 10, length: int = 24, scale: int = 1) -> Data:
+    """Two views of a dot (the second turned 90 degrees); the action is the dot's place. Diffusion needs ``scale`` 2."""
     rng = np.random.default_rng(0)
     n = episodes * length
     xy = np.clip(np.repeat(rng.uniform(4, 28, (episodes, 2)), length, 0) + np.tile(np.linspace(-3, 3, length), episodes)[:, None], 1, 30)
     g = np.arange(32)
     dot = np.exp(-((g[None, None] - xy[:, :1, None]) ** 2 + (g[None, :, None] - xy[:, 1:, None]) ** 2) / 8)
     a = torch.from_numpy((dot * 255).astype(np.uint8))[:, None].repeat(1, 3, 1, 1)
+    a = a.repeat_interleave(scale, 2).repeat_interleave(scale, 3)
     act = torch.from_numpy((xy - xy.mean(0)) / xy.std(0)).float()
     return Data(("a", "b"), torch.stack([a, torch.rot90(a, 1, (2, 3))]), act, act, np.arange(n) // length, ["x", "y"])
 

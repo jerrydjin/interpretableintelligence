@@ -1793,28 +1793,34 @@ def camera_luck_cmd(
     seeds: Annotated[int, typer.Option("--seeds", min=1, help="Copies to train.")] = 8,
     steps: Annotated[int, typer.Option("--steps", min=1, help="Training steps per copy.")] = 5000,
     batch: Annotated[int, typer.Option("--batch", min=1, help="Training batch size.")] = 8,
-    lr: Annotated[float, typer.Option("--lr", help="Learning rate.")] = 1e-5,
+    policy: Annotated[str, typer.Option("--policy", help="act, or diffusion (each seed trained with one picture network per camera and with a shared one).")] = "act",
+    lr: Annotated[float | None, typer.Option("--lr", help="Learning rate. Default: LeRobot's, 1e-5 for act and 1e-4 for diffusion.")] = None,
     state: Annotated[bool, typer.Option("--state", help="Also give the policy the joint numbers.")] = False,
     pretrained: Annotated[bool, typer.Option("--pretrained/--no-pretrained", help="Start the picture network from ImageNet weights.")] = True,
     tiny: Annotated[bool, typer.Option("--tiny", help="Synthetic two-view dot and a small network (tests).")] = False,
 ) -> None:
     """Does the training seed decide which camera a robot policy reads? (Offline; needs lerobot==0.7.0.)
 
-    Trains LeRobot's ACT several times on the same two-camera recordings, changing only the seed, then shows each copy
+    Trains LeRobot's ACT (or Diffusion Policy) several times on the same two-camera recordings, changing only the seed, then shows each copy
     different moments in the two cameras and measures which one its actions follow. Verdict rule fixed in
     `camera_luck.py`. Never a finding.
     """
+    import dataclasses
+
     import torch
 
     from interpretableintelligence import camera_luck as cl
     from interpretableintelligence.device import pick_device
 
     try:
+        if policy not in ("act", "diffusion"):
+            raise ValueError("--policy is act or diffusion")
         if tiny:
-            data, settings, device = cl.tiny_data(), cl.TINY_SETTINGS, torch.device("cpu")
+            data, settings, device = cl.tiny_data(scale=1 if policy == "act" else 2), dataclasses.replace(cl.TINY_SETTINGS, policy=policy), torch.device("cpu")
         else:
             data = cl.load(dataset, tuple(camera) if camera else None, out / "cache")
-            settings = cl.Settings(seeds=seeds, steps=steps, batch=batch, lr=lr, state=state, pretrained=pretrained)
+            settings = cl.Settings(seeds=seeds, steps=steps, batch=batch, lr=lr or (1e-5 if policy == "act" else 1e-4), state=state,
+                                   pretrained=pretrained, policy=policy)
             device = pick_device()
         result = cl.run(data, out, settings, device, info={"dataset": "tiny" if tiny else dataset}, log=typer.echo)
     except (ValueError, TypeError, RuntimeError, FileNotFoundError, OSError, KeyError, ImportError) as exc:
